@@ -5,7 +5,6 @@ import FileUploadSection from './components/FileUploadSection';
 import ModelTreeSection from './components/ModelTreeSection';
 import UVEditorSection from './components/UVEditorSection';
 import MaskEditorSection from './components/MaskEditorSection';
-import TextureManagerSection from './components/TextureManagerSection';
 import './style.less';
 
 const { Header, Content } = Layout;
@@ -36,9 +35,6 @@ const LeftPanel: React.FC = () => {
           
           {/* 蒙版编辑工具 */}
           <MaskEditorSection />
-          
-          {/* 贴图管理面板 */}
-          <TextureManagerSection />
         </div>
       </Content>
     </Layout>

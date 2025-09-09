@@ -1,9 +1,9 @@
 import React, { useRef, useEffect, useState, useCallback } from 'react';
-import { Card, Button, Divider, Space, Slider, message, Typography, Select } from 'antd';
-import { ZoomInOutlined, ZoomOutOutlined, ReloadOutlined, EditOutlined, SaveOutlined, EyeOutlined } from '@ant-design/icons';
+import { Card, Button, Divider, Space, Slider, message, Typography, Select, Upload } from 'antd';
+import { ZoomInOutlined, ZoomOutOutlined, ReloadOutlined, EditOutlined, SaveOutlined, EyeOutlined, CloudUploadOutlined, DragOutlined, RotateLeftOutlined, FullscreenOutlined } from '@ant-design/icons';
 import { useSelector, useDispatch } from 'react-redux';
 import { RootState } from '@store';
-import { applyTextureToMask } from '@store/slices/textureSlice';
+import { applyTextureToMask, addUploadedTexture, selectTexture, setUploading, setUploadError } from '@store/slices/textureSlice';
 
 const { Text } = Typography;
 const { Option } = Select;
@@ -27,13 +27,90 @@ const UVEditorSection: React.FC = () => {
   const [selectedPrimitive, setSelectedPrimitive] = useState<number>(0);
   
   // 贴图交互状态
-  const [textureMode, setTextureMode] = useState<'none' | 'move' | 'resize'>('none');
+  const [textureMode, setTextureMode] = useState<'none' | 'move' | 'resize' | 'rotate'>('none');
   const [textureTransform, setTextureTransform] = useState({
     x: 0,
     y: 0,
     scale: 1,
     rotation: 0
   });
+  
+  // 贴图上传配置
+  const uploadProps = {
+    name: 'texture',
+    action: '/api/upload/texture',
+    accept: '.jpg,.jpeg,.png,.webp',
+    showUploadList: false,
+    beforeUpload: (file: File) => {
+      // 验证文件格式和大小
+      const isImage = file.type.startsWith('image/');
+      if (!isImage) {
+        message.error('艹！只支持图片格式文件');
+        return false;
+      }
+      
+      const isLt10M = file.size / 1024 / 1024 < 10;
+      if (!isLt10M) {
+        message.error('艹！贴图文件不能超过10MB');
+        return false;
+      }
+      
+      // 开始上传，设置状态
+      dispatch(setUploading(true));
+      message.loading('老王我正在上传贴图...', 0);
+      
+      return true;
+    },
+    onChange: (info: any) => {
+      console.log('贴图上传状态:', info);
+      
+      const { status, response } = info.file;
+      
+      if (status === 'uploading') {
+        console.log('贴图上传中...');
+      } else if (status === 'done') {
+        message.destroy(); // 清除loading消息
+        
+        if (response && response.file && response.imageInfo) {
+          // 解析后端返回的贴图数据并更新Redux状态
+          const { file: fileInfo, imageInfo } = response;
+          
+          const textureFile = {
+            id: fileInfo.id,
+            name: fileInfo.filename,
+            originalName: fileInfo.originalName,
+            filename: fileInfo.filename,
+            size: fileInfo.size,
+            formattedSize: fileInfo.formattedSize,
+            mimetype: fileInfo.mimetype,
+            uploadTime: fileInfo.uploadTime,
+            url: fileInfo.url,
+            thumbnailUrl: fileInfo.thumbnailUrl,
+            width: imageInfo.width,
+            height: imageInfo.height,
+            format: imageInfo.format,
+            hasAlpha: imageInfo.hasAlpha,
+            channels: imageInfo.channels
+          };
+          
+          dispatch(addUploadedTexture(textureFile));
+          dispatch(selectTexture(textureFile.id)); // 自动选中新上传的贴图
+          
+          message.success(`艹！贴图上传成功！尺寸: ${imageInfo.width}×${imageInfo.height}, 大小: ${fileInfo.formattedSize}`);
+          
+          console.log('贴图解析数据:', { fileInfo, imageInfo });
+        } else {
+          dispatch(setUploadError('上传成功但解析数据格式错误'));
+          message.error('艹！上传成功但数据格式有问题');
+        }
+      } else if (status === 'error') {
+        message.destroy(); // 清除loading消息
+        dispatch(setUploadError('贴图文件上传失败'));
+        message.error('艹！贴图文件上传失败了');
+        console.error('贴图上传错误:', info.file.error);
+      }
+    }
+  };
   const [textureImageRef, setTextureImageRef] = useState<HTMLImageElement | null>(null);
   const [isTextureHovered, setIsTextureHovered] = useState(false);
   
@@ -50,6 +127,81 @@ const UVEditorSection: React.FC = () => {
 
   // 获取当前选中的图元
   const currentPrimitive = selectedMesh?.primitives?.[selectedPrimitive];
+
+  // 加载贴图图片
+  useEffect(() => {
+    if (activeTexture) {
+      const image = new Image();
+      image.crossOrigin = 'anonymous';
+      image.onload = () => {
+        setTextureImageRef(image);
+        console.log(`贴图加载成功: ${activeTexture.originalName}`);
+      };
+      image.onerror = () => {
+        console.error('贴图加载失败:', activeTexture.url);
+        setTextureImageRef(null);
+      };
+      image.src = activeTexture.url;
+    } else {
+      setTextureImageRef(null);
+    }
+  }, [activeTexture]);
+
+  // 计算贴图区域
+  const getTextureRect = (offsetX: number, offsetY: number, size: number) => {
+    const textureSize = size * 0.6 * textureTransform.scale;
+    const textureX = offsetX + size / 2 - textureSize / 2 + textureTransform.x;
+    const textureY = offsetY + size / 2 - textureSize / 2 + textureTransform.y;
+    
+    return {
+      x: textureX,
+      y: textureY,
+      width: textureSize,
+      height: textureSize
+    };
+  };
+
+  // 检测鼠标是否在贴图区域内
+  const isMouseInTextureArea = (mouseX: number, mouseY: number, offsetX: number, offsetY: number, size: number) => {
+    if (!activeTexture || !textureImageRef) return false;
+    
+    const rect = getTextureRect(offsetX, offsetY, size);
+    return mouseX >= rect.x && mouseX <= rect.x + rect.width &&
+           mouseY >= rect.y && mouseY <= rect.y + rect.height;
+  };
+
+  // 检测鼠标是否在贴图调整控制点上
+  const getTextureControlPoint = (mouseX: number, mouseY: number, offsetX: number, offsetY: number, size: number) => {
+    if (!activeTexture || !textureImageRef) return null;
+    
+    const rect = getTextureRect(offsetX, offsetY, size);
+    const handleSize = 12;
+    
+    // 中心旋转控制点
+    const centerX = rect.x + rect.width / 2;
+    const centerY = rect.y + rect.height / 2;
+    const distance = Math.sqrt(Math.pow(mouseX - centerX, 2) + Math.pow(mouseY - centerY, 2));
+    if (distance <= handleSize) {
+      return 'rotate';
+    }
+    
+    // 四个角的控制点
+    const handles = [
+      { type: 'resize', x: rect.x + rect.width, y: rect.y + rect.height }, // 右下角
+      { type: 'resize', x: rect.x, y: rect.y }, // 左上角
+      { type: 'resize', x: rect.x + rect.width, y: rect.y }, // 右上角
+      { type: 'resize', x: rect.x, y: rect.y + rect.height }, // 左下角
+    ];
+    
+    for (const handle of handles) {
+      const handleDistance = Math.sqrt(Math.pow(mouseX - handle.x, 2) + Math.pow(mouseY - handle.y, 2));
+      if (handleDistance <= handleSize) {
+        return handle.type;
+      }
+    }
+    
+    return null;
+  };
 
   // 绘制UV编辑器
   const drawUVEditor = useCallback(() => {
@@ -289,31 +441,125 @@ const UVEditorSection: React.FC = () => {
 
   // 绘制贴图覆盖层
   const drawTextureOverlay = (ctx: CanvasRenderingContext2D, offsetX: number, offsetY: number, size: number) => {
-    if (!activeTexture) return;
+    if (!activeTexture || !textureImageRef) return;
     
-    // 绘制贴图预览框
-    const textureSize = size * 0.8 * textureSettings.scale;
-    const textureX = offsetX + (size - textureSize) / 2;
-    const textureY = offsetY + (size - textureSize) / 2;
+    const rect = getTextureRect(offsetX, offsetY, size);
     
     ctx.save();
     
-    // 半透明贴图区域
-    ctx.fillStyle = 'rgba(82, 196, 26, 0.2)';
-    ctx.fillRect(textureX, textureY, textureSize, textureSize);
+    // 设置透明度
+    ctx.globalAlpha = 0.8;
     
-    ctx.strokeStyle = '#52c41a';
+    // 应用旋转
+    if (textureTransform.rotation !== 0) {
+      const centerX = rect.x + rect.width / 2;
+      const centerY = rect.y + rect.height / 2;
+      ctx.translate(centerX, centerY);
+      ctx.rotate((textureTransform.rotation * Math.PI) / 180);
+      ctx.translate(-centerX, -centerY);
+    }
+    
+    // 绘制真实贴图
+    ctx.drawImage(
+      textureImageRef,
+      rect.x,
+      rect.y,
+      rect.width,
+      rect.height
+    );
+    
+    ctx.restore();
+    
+    // 绘制控制边框和控制点
+    if (textureMode !== 'none' || isTextureHovered) {
+      drawTextureControls(ctx, rect);
+    }
+    
+    // 绘制贴图信息标签
+    drawTextureLabel(ctx, rect);
+  };
+
+  // 绘制贴图控制点
+  const drawTextureControls = (ctx: CanvasRenderingContext2D, rect: {x: number, y: number, width: number, height: number}) => {
+    ctx.save();
+    
+    // 绘制边框
+    ctx.strokeStyle = textureMode === 'move' ? '#ff4d4f' : '#52c41a';
     ctx.lineWidth = 2;
-    ctx.setLineDash([8, 4]);
-    ctx.strokeRect(textureX, textureY, textureSize, textureSize);
+    ctx.setLineDash([5, 5]);
+    ctx.strokeRect(rect.x, rect.y, rect.width, rect.height);
     ctx.setLineDash([]);
     
-    // 贴图信息
+    // 绘制控制点
+    const handleSize = 12;
+    const handles = [
+      { x: rect.x + rect.width, y: rect.y + rect.height }, // 右下角 - 缩放
+      { x: rect.x, y: rect.y }, // 左上角
+      { x: rect.x + rect.width, y: rect.y }, // 右上角
+      { x: rect.x, y: rect.y + rect.height }, // 左下角
+    ];
+    
     ctx.fillStyle = '#52c41a';
+    ctx.strokeStyle = '#ffffff';
+    ctx.lineWidth = 2;
+    
+    handles.forEach((handle, index) => {
+      ctx.beginPath();
+      if (index === 0) {
+        // 右下角特殊样式 - 缩放控制点
+        ctx.fillStyle = '#faad14';
+        ctx.fillRect(handle.x - handleSize/2, handle.y - handleSize/2, handleSize, handleSize);
+        ctx.strokeRect(handle.x - handleSize/2, handle.y - handleSize/2, handleSize, handleSize);
+      } else {
+        ctx.fillStyle = '#52c41a';
+        ctx.arc(handle.x, handle.y, handleSize/2, 0, 2 * Math.PI);
+        ctx.fill();
+        ctx.stroke();
+      }
+    });
+    
+    // 中心旋转控制点
+    const centerX = rect.x + rect.width / 2;
+    const centerY = rect.y + rect.height / 2;
+    ctx.fillStyle = textureMode === 'rotate' ? '#ff4d4f' : '#1890ff';
+    ctx.strokeStyle = '#ffffff';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.arc(centerX, centerY, 8, 0, 2 * Math.PI);
+    ctx.fill();
+    ctx.stroke();
+    
+    // 旋转指示器
+    ctx.strokeStyle = '#ffffff';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.moveTo(centerX, centerY);
+    ctx.lineTo(centerX + 12, centerY - 8);
+    ctx.stroke();
+    
+    ctx.restore();
+  };
+
+  // 绘制贴图标签
+  const drawTextureLabel = (ctx: CanvasRenderingContext2D, rect: {x: number, y: number, width: number, height: number}) => {
+    if (!activeTexture) return;
+    
+    ctx.save();
+    
+    // 背景
+    const labelHeight = 24;
+    ctx.fillStyle = 'rgba(0, 0, 0, 0.8)';
+    ctx.fillRect(rect.x, rect.y - labelHeight, rect.width, labelHeight);
+    
+    // 文字
+    ctx.fillStyle = '#ffffff';
     ctx.font = '12px sans-serif';
     ctx.textAlign = 'center';
-    ctx.fillText('贴图预览', textureX + textureSize / 2, textureY + textureSize / 2 - 10);
-    ctx.fillText(activeTexture.originalName, textureX + textureSize / 2, textureY + textureSize / 2 + 5);
+    ctx.fillText(
+      `${activeTexture.originalName} (${(textureTransform.scale * 100).toFixed(0)}%)`,
+      rect.x + rect.width / 2,
+      rect.y - 6
+    );
     
     ctx.restore();
   };
@@ -378,13 +624,36 @@ const UVEditorSection: React.FC = () => {
     const x = e.clientX - rect.left;
     const y = e.clientY - rect.top;
     
+    // 计算UV区域
+    const uvSize = Math.min(canvas.width, canvas.height) - 80;
+    const offsetX = (canvas.width - uvSize) / 2 + panOffset.x;
+    const offsetY = (canvas.height - uvSize) / 2 + panOffset.y;
+    const scale = zoom / 100;
+    const scaledSize = uvSize * scale;
+    
+    // 检查是否在贴图控制点上
+    const controlPoint = getTextureControlPoint(x, y, offsetX, offsetY, scaledSize);
+    
     if (isDrawingMask) {
+      // 蒙版绘制模式
       if (maskPath.length === 0) {
         setMaskPath([{ x, y }]);
       } else {
         setMaskPath(prev => [...prev, { x, y }]);
       }
+    } else if (controlPoint) {
+      // 贴图控制点交互
+      setTextureMode(controlPoint as 'move' | 'resize');
+      setIsDragging(true);
+      setDragStart({ x, y });
+    } else if (isMouseInTextureArea(x, y, offsetX, offsetY, scaledSize)) {
+      // 贴图拖拽
+      setTextureMode('move');
+      setIsDragging(true);
+      setDragStart({ x, y });
     } else {
+      // 视图拖拽
+      setTextureMode('none');
       setIsDragging(true);
       setDragStart({ x, y });
     }
@@ -398,22 +667,104 @@ const UVEditorSection: React.FC = () => {
     const x = e.clientX - rect.left;
     const y = e.clientY - rect.top;
     
+    // 计算UV区域
+    const uvSize = Math.min(canvas.width, canvas.height) - 80;
+    const offsetX = (canvas.width - uvSize) / 2 + panOffset.x;
+    const offsetY = (canvas.height - uvSize) / 2 + panOffset.y;
+    const scale = zoom / 100;
+    const scaledSize = uvSize * scale;
+    
+    // 更新悬停状态
+    setIsTextureHovered(isMouseInTextureArea(x, y, offsetX, offsetY, scaledSize));
+    
     if (isDragging && dragStart) {
       const deltaX = x - dragStart.x;
       const deltaY = y - dragStart.y;
       
-      setPanOffset(prev => ({
-        x: prev.x + deltaX,
-        y: prev.y + deltaY
-      }));
+      if (textureMode === 'move') {
+        // 移动贴图
+        setTextureTransform(prev => ({
+          ...prev,
+          x: prev.x + deltaX,
+          y: prev.y + deltaY
+        }));
+      } else if (textureMode === 'resize') {
+        // 缩放贴图
+        const scaleChange = deltaX * 0.01;
+        setTextureTransform(prev => ({
+          ...prev,
+          scale: Math.max(0.1, Math.min(3, prev.scale + scaleChange))
+        }));
+      } else if (textureMode === 'rotate') {
+        // 旋转贴图
+        const centerX = rect.x + rect.width / 2;
+        const centerY = rect.y + rect.height / 2;
+        const angle1 = Math.atan2(dragStart.y - centerY, dragStart.x - centerX);
+        const angle2 = Math.atan2(y - centerY, x - centerX);
+        let rotationDiff = (angle2 - angle1) * 180 / Math.PI;
+        
+        setTextureTransform(prev => ({
+          ...prev,
+          rotation: (prev.rotation + rotationDiff) % 360
+        }));
+      } else {
+        // 视图平移
+        setPanOffset(prev => ({
+          x: prev.x + deltaX,
+          y: prev.y + deltaY
+        }));
+      }
       
       setDragStart({ x, y });
     }
   };
 
   const handleMouseUp = () => {
+    if (textureMode !== 'none') {
+      console.log('贴图变换完成:', textureTransform);
+    }
     setIsDragging(false);
     setDragStart(null);
+    setTextureMode('none');
+  };
+
+  // 滚轮事件处理 - 贴图旋转
+  const handleWheel = (e: React.WheelEvent<HTMLCanvasElement>) => {
+    if (!activeTexture || !textureImageRef) return;
+    
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    
+    const rect = canvas.getBoundingClientRect();
+    const x = e.clientX - rect.left;
+    const y = e.clientY - rect.top;
+    
+    // 计算UV区域
+    const uvSize = Math.min(canvas.width, canvas.height) - 80;
+    const offsetX = (canvas.width - uvSize) / 2 + panOffset.x;
+    const offsetY = (canvas.height - uvSize) / 2 + panOffset.y;
+    const scale = zoom / 100;
+    const scaledSize = uvSize * scale;
+    
+    if (isMouseInTextureArea(x, y, offsetX, offsetY, scaledSize)) {
+      e.preventDefault();
+      
+      if (e.ctrlKey || e.metaKey) {
+        // Ctrl+滚轮：缩放贴图
+        const scaleChange = e.deltaY > 0 ? -0.1 : 0.1;
+        setTextureTransform(prev => ({
+          ...prev,
+          scale: Math.max(0.1, Math.min(3, prev.scale + scaleChange))
+        }));
+      } else {
+        // 普通滚轮：旋转贴图
+        const rotationChange = e.deltaY > 0 ? 15 : -15;
+        setTextureTransform(prev => ({
+          ...prev,
+          rotation: (prev.rotation + rotationChange) % 360
+        }));
+      }
+    }
   };
 
   // 应用贴图
@@ -458,7 +809,18 @@ const UVEditorSection: React.FC = () => {
     >
       {/* 控制面板 */}
       <div style={{ marginBottom: '12px' }}>
-        <Space split={<Divider type="vertical" />} wrap>
+        {/* 第一行：上传和基础操作 */}
+        <Space split={<Divider type="vertical" />} wrap style={{ marginBottom: '8px', width: '100%' }}>
+          <Upload {...uploadProps}>
+            <Button
+              type="primary"
+              size="small"
+              icon={<CloudUploadOutlined />}
+            >
+              上传贴图
+            </Button>
+          </Upload>
+          
           <Button
             type={isDrawingMask ? 'primary' : 'default'}
             size="small"
@@ -495,6 +857,43 @@ const UVEditorSection: React.FC = () => {
             应用贴图
           </Button>
         </Space>
+        
+        {/* 第二行：贴图编辑图标按钮 */}
+        {activeTexture && textureImageRef && (
+          <Space style={{ width: '100%', justifyContent: 'center' }}>
+            <Button
+              type={textureMode === 'move' ? 'primary' : 'default'}
+              size="small"
+              icon={<DragOutlined />}
+              onClick={() => setTextureMode(textureMode === 'move' ? 'none' : 'move')}
+              title="拖拽移动贴图"
+            />
+            <Button
+              type={textureMode === 'resize' ? 'primary' : 'default'}
+              size="small"
+              icon={<FullscreenOutlined />}
+              onClick={() => setTextureMode(textureMode === 'resize' ? 'none' : 'resize')}
+              title="拖拽缩放贴图"
+            />
+            <Button
+              type={textureMode === 'rotate' ? 'primary' : 'default'}
+              size="small"
+              icon={<RotateLeftOutlined />}
+              onClick={() => setTextureMode(textureMode === 'rotate' ? 'none' : 'rotate')}
+              title="拖拽旋转贴图"
+            />
+            <Button
+              size="small"
+              onClick={() => {
+                setTextureTransform(prev => ({ ...prev, scale: 1, x: 0, y: 0, rotation: 0 }));
+                message.info('贴图已重置');
+              }}
+              title="重置贴图变换"
+            >
+              重置
+            </Button>
+          </Space>
+        )}
       </div>
 
       {/* 图元选择 */}
@@ -572,6 +971,7 @@ const UVEditorSection: React.FC = () => {
         onMouseMove={handleMouseMove}
         onMouseUp={handleMouseUp}
         onMouseLeave={handleMouseUp}
+        onWheel={handleWheel}
       />
 
       {/* 应用贴图列表 */}
@@ -600,7 +1000,15 @@ const UVEditorSection: React.FC = () => {
 
       {/* 操作提示 */}
       <div style={{ marginTop: '12px', fontSize: '11px', color: '#666666' }}>
-        💡 真实UV展开：看到彩色区域就是3D模型的表面展开图
+        💡 操作指南：
+        <div style={{ marginTop: '4px', lineHeight: '1.4' }}>
+          • 📐 彩色区域 = 3D模型UV展开图<br/>
+          • ☁️ 点击"上传贴图"按钮上传图片<br/>
+          • 🖱️ 点击图标按钮进入对应编辑模式<br/>
+          • 🔄 旋转模式：拖拽蓝色中心点<br/>
+          • 📏 缩放模式：拖拽黄色角点<br/>
+          • ✋ 移动模式：直接拖拽贴图
+        </div>
       </div>
     </Card>
   );
