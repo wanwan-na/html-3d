@@ -1,6 +1,6 @@
 import React, { useRef, useEffect, useState, useCallback } from 'react';
-import { Card, Button, Divider, Space, Slider, message, Typography, Select, Upload, Segmented, Tag, List } from 'antd';
-import { ZoomInOutlined, ZoomOutOutlined, ReloadOutlined, EditOutlined, SaveOutlined, EyeOutlined, CloudUploadOutlined, DragOutlined, RotateLeftOutlined, FullscreenOutlined, BorderOutlined, RadiusSettingOutlined, PlusOutlined, DeleteOutlined, ClearOutlined } from '@ant-design/icons';
+import { Card, Button, Divider, Space, Slider, message, Typography, Select, Upload, Segmented, Tag, List, Switch } from 'antd';
+import { ZoomInOutlined, ZoomOutOutlined, ReloadOutlined, EditOutlined, SaveOutlined, EyeOutlined, CloudUploadOutlined, DragOutlined, RotateLeftOutlined, FullscreenOutlined, BorderOutlined, RadiusSettingOutlined, PlusOutlined, DeleteOutlined, ClearOutlined, SearchOutlined } from '@ant-design/icons';
 import { useSelector, useDispatch } from 'react-redux';
 import { RootState } from '@store';
 import { applyTextureToMask, addUploadedTexture, selectTexture, setUploading, setUploadError } from '@store/slices/textureSlice';
@@ -20,6 +20,20 @@ const UVEditorSection: React.FC = () => {
   // 编辑模式状态
   const [editMode, setEditMode] = useState<'texture' | 'mask'>('texture');
   
+  // 预览模式状态
+  const [isPreviewMode, setIsPreviewMode] = useState(false);
+  
+  // 切换到蒙版编辑模式时自动清理之前的蒙版
+  const handleModeChange = (mode: 'texture' | 'mask') => {
+    if (mode === 'mask' && regions.length > 0) {
+      dispatch(clearAllMasks());
+      message.info('已清除之前的蒙版，可以重新绘制');
+    }
+    setEditMode(mode);
+    // 切换模式时退出预览模式
+    setIsPreviewMode(false);
+  };
+  
   // 状态管理
   const [zoom, setZoom] = useState(100);
   const [panOffset, setPanOffset] = useState({ x: 0, y: 0 });
@@ -27,8 +41,24 @@ const UVEditorSection: React.FC = () => {
   const [maskPath, setMaskPath] = useState<{x: number, y: number}[]>([]);
   const [isDragging, setIsDragging] = useState(false);
   const [dragStart, setDragStart] = useState<{x: number, y: number} | null>(null);
+  // 使用ref优化拖拽性能
+  const dragStartRef = useRef<{x: number, y: number} | null>(null);
   const [showWireframe, setShowWireframe] = useState(true);
   const [selectedPrimitive, setSelectedPrimitive] = useState<number>(0);
+  
+  // 性能优化：使用RAF节流重绘
+  const animationFrameRef = useRef<number | null>(null);
+  const needsRedraw = useRef(false);
+  
+  // 蒙版绘制状态 - 使用UV相对坐标
+  const [maskStartPoint, setMaskStartPoint] = useState<{u: number, v: number} | null>(null);
+  const [currentMaskShape, setCurrentMaskShape] = useState<{
+    type: 'rectangle' | 'circle' | 'freehand';
+    points: {u: number, v: number}[];
+    startPoint?: {u: number, v: number};
+    endPoint?: {u: number, v: number};
+  } | null>(null);
+  const [maskPathUV, setMaskPathUV] = useState<{u: number, v: number}[]>([]);  // UV坐标存储
   
   // 贴图交互状态
   const [textureMode, setTextureMode] = useState<'none' | 'move' | 'resize' | 'rotate'>('none');
@@ -99,6 +129,13 @@ const UVEditorSection: React.FC = () => {
           
           dispatch(addUploadedTexture(textureFile));
           dispatch(selectTexture(textureFile.id)); // 自动选中新上传的贴图
+          
+          // 如果存在蒙版，自动将贴图定位到蒙版中心并缩放适配
+          if (regions.length > 0) {
+            setTimeout(() => {
+              autoPositionTextureToMask(textureFile);
+            }, 100); // 短暂延迟确保贴图加载完成
+          }
           
           message.success(`艹！贴图上传成功！尺寸: ${imageInfo.width}×${imageInfo.height}, 大小: ${fileInfo.formattedSize}`);
           
@@ -208,24 +245,59 @@ const UVEditorSection: React.FC = () => {
     return null;
   };
 
-  // 绘制UV编辑器
-  const drawUVEditor = useCallback(() => {
+  // 设置高DPI画布
+  const setupHighDPICanvas = useCallback(() => {
     const canvas = canvasRef.current;
     if (!canvas) return;
 
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
 
+    const rect = canvas.getBoundingClientRect();
+    const dpr = window.devicePixelRatio || 1;
+    
+    // 设置实际像素尺寸（高DPI）
+    canvas.width = rect.width * dpr;
+    canvas.height = rect.height * dpr;
+    
+    // 缩放上下文以匹配设备像素比
+    ctx.scale(dpr, dpr);
+    
+    // 设置CSS尺寸
+    canvas.style.width = rect.width + 'px';
+    canvas.style.height = rect.height + 'px';
+  }, []);
+
+  // 绘制UV编辑器
+  const drawUVEditor = useCallback(() => {
+    console.log('🎨 drawUVEditor被调用', { selectedMesh: selectedMesh?.name, currentPrimitive: currentPrimitive?.uvCoordinates?.length });
+    const canvas = canvasRef.current;
+    if (!canvas) {
+      console.warn('⚠️ canvas未找到');
+      return;
+    }
+
+    const ctx = canvas.getContext('2d');
+    if (!ctx) {
+      console.warn('⚠️ canvas context未找到');
+      return;
+    }
+
+    // 获取显示尺寸（CSS像素）
+    const rect = canvas.getBoundingClientRect();
+    const displayWidth = rect.width;
+    const displayHeight = rect.height;
+
     // 清空画布
-    ctx.clearRect(0, 0, canvas.width, canvas.height);
+    ctx.clearRect(0, 0, displayWidth, displayHeight);
     
     // 绘制背景
-    drawBackground(ctx, canvas.width, canvas.height);
+    drawBackground(ctx, displayWidth, displayHeight);
     
-    // 计算UV区域
-    const uvSize = Math.min(canvas.width, canvas.height) - 80;
-    const offsetX = (canvas.width - uvSize) / 2 + panOffset.x;
-    const offsetY = (canvas.height - uvSize) / 2 + panOffset.y;
+    // 计算UV区域（使用显示尺寸）
+    const uvSize = Math.min(displayWidth, displayHeight) - 80;
+    const offsetX = (displayWidth - uvSize) / 2 + panOffset.x;
+    const offsetY = (displayHeight - uvSize) / 2 + panOffset.y;
     const scale = zoom / 100;
     const scaledSize = uvSize * scale;
     
@@ -233,16 +305,29 @@ const UVEditorSection: React.FC = () => {
     drawUVFrame(ctx, offsetX, offsetY, scaledSize);
     
     if (!selectedMesh || !currentPrimitive) {
-      drawHelpText(ctx, canvas.width, canvas.height);
+      console.log('ℹ️ 没有选中的mesh或primitive，显示帮助文本');
+      drawHelpText(ctx, displayWidth, displayHeight);
       return;
     }
+    
+    console.log('🎯 开始绘制UV展开图', { 
+      meshName: selectedMesh.name,
+      uvCoordinatesLength: currentPrimitive.uvCoordinates?.length,
+      indicesLength: currentPrimitive.indices?.length 
+    });
     
     // 绘制真实UV展开图
     drawRealUVLayout(ctx, offsetX, offsetY, scaledSize);
     
-    // 绘制蒙版区域
-    if (maskPath.length > 0) {
-      drawMask(ctx, maskPath);
+    // 绘制蒙版区域（将UV坐标转换为屏幕坐标）
+    if (maskPathUV.length > 0) {
+      const screenPath = maskPathUV.map(uvPoint => uvToScreenCoordinates(uvPoint.u, uvPoint.v));
+      drawMask(ctx, screenPath);
+    }
+    
+    // 绘制正在绘制的蒙版预览
+    if (currentMaskShape) {
+      drawMaskPreview(ctx, currentMaskShape);
     }
     
     // 绘制应用的贴图
@@ -250,7 +335,22 @@ const UVEditorSection: React.FC = () => {
       drawTextureOverlay(ctx, offsetX, offsetY, scaledSize);
     }
     
-  }, [selectedMesh, currentPrimitive, zoom, panOffset, activeTexture, maskPath, showWireframe]);
+  }, [selectedMesh, currentPrimitive, zoom, panOffset, activeTexture, maskPath, maskPathUV, showWireframe, currentMaskShape, textureTransform, selectedNode, nodes, meshes, selectedNodeId, selectedPrimitive]);
+
+  // RAF节流重绘函数
+  const requestRedraw = useCallback(() => {
+    if (needsRedraw.current) return; // 已经有pending的重绘请求
+    
+    needsRedraw.current = true;
+    if (animationFrameRef.current) {
+      cancelAnimationFrame(animationFrameRef.current);
+    }
+    
+    animationFrameRef.current = requestAnimationFrame(() => {
+      needsRedraw.current = false;
+      drawUVEditor();
+    });
+  }, [drawUVEditor]);
 
   // 绘制背景
   const drawBackground = (ctx: CanvasRenderingContext2D, width: number, height: number) => {
@@ -619,48 +719,190 @@ const UVEditorSection: React.FC = () => {
       ctx.fill();
     });
   };
+  
+  // 绘制蒙版预览
+  const drawMaskPreview = (ctx: CanvasRenderingContext2D, maskShape: {
+    type: 'rectangle' | 'circle' | 'freehand';
+    points: {u: number, v: number}[];
+    startPoint?: {u: number, v: number};
+    endPoint?: {u: number, v: number};
+  }) => {
+    ctx.save();
+    ctx.strokeStyle = '#1890ff';
+    ctx.lineWidth = 2;
+    ctx.setLineDash([4, 4]);
+    ctx.fillStyle = 'rgba(24, 144, 255, 0.1)';
+    
+    if (maskShape.type === 'freehand') {
+      // 画笔预览（将UV坐标转换为屏幕坐标）
+      if (maskShape.points.length < 2) return;
+      
+      ctx.beginPath();
+      maskShape.points.forEach((uvPoint, index) => {
+        const screenPoint = uvToScreenCoordinates(uvPoint.u, uvPoint.v);
+        if (index === 0) {
+          ctx.moveTo(screenPoint.x, screenPoint.y);
+        } else {
+          ctx.lineTo(screenPoint.x, screenPoint.y);
+        }
+      });
+      ctx.stroke();
+    } else if (maskShape.type === 'rectangle' && maskShape.startPoint && maskShape.endPoint) {
+      // 矩形预览
+      const startScreen = uvToScreenCoordinates(maskShape.startPoint.u, maskShape.startPoint.v);
+      const endScreen = uvToScreenCoordinates(maskShape.endPoint.u, maskShape.endPoint.v);
+      const width = endScreen.x - startScreen.x;
+      const height = endScreen.y - startScreen.y;
+      
+      ctx.fillRect(startScreen.x, startScreen.y, width, height);
+      ctx.strokeRect(startScreen.x, startScreen.y, width, height);
+    } else if (maskShape.type === 'circle' && maskShape.startPoint && maskShape.endPoint) {
+      // 圆形预览
+      const centerScreen = uvToScreenCoordinates(maskShape.startPoint.u, maskShape.startPoint.v);
+      const endScreen = uvToScreenCoordinates(maskShape.endPoint.u, maskShape.endPoint.v);
+      const radius = Math.sqrt(
+        Math.pow(endScreen.x - centerScreen.x, 2) + 
+        Math.pow(endScreen.y - centerScreen.y, 2)
+      );
+      
+      ctx.beginPath();
+      ctx.arc(centerScreen.x, centerScreen.y, radius, 0, 2 * Math.PI);
+      ctx.fill();
+      ctx.stroke();
+    }
+    
+    ctx.restore();
+  };
+
+  // 获取正确的鼠标坐标（修复坐标偏移问题）
+  const getMouseCoordinates = (e: React.MouseEvent<HTMLCanvasElement>) => {
+    const canvas = canvasRef.current;
+    if (!canvas) return { x: 0, y: 0 };
+    
+    const rect = canvas.getBoundingClientRect();
+    // 使用CSS像素坐标，不需要考虑devicePixelRatio
+    const x = e.clientX - rect.left;
+    const y = e.clientY - rect.top;
+    
+    return { x, y };
+  };
+
+  // 坐标转换函数：屏幕坐标 <-> UV相对坐标
+  const screenToUVCoordinates = (screenX: number, screenY: number) => {
+    const canvas = canvasRef.current;
+    if (!canvas) return { u: 0, v: 0 };
+    
+    const rect = canvas.getBoundingClientRect();
+    const displayWidth = rect.width;
+    const displayHeight = rect.height;
+    const uvSize = Math.min(displayWidth, displayHeight) - 80;
+    const offsetX = (displayWidth - uvSize) / 2 + panOffset.x;
+    const offsetY = (displayHeight - uvSize) / 2 + panOffset.y;
+    const scale = zoom / 100;
+    const scaledSize = uvSize * scale;
+    
+    // 转换为UV空间坐标 (0-1)
+    const u = (screenX - offsetX) / scaledSize;
+    const v = 1 - (screenY - offsetY) / scaledSize; // 翻转V坐标
+    
+    return { u, v };
+  };
+
+  const uvToScreenCoordinates = (u: number, v: number) => {
+    const canvas = canvasRef.current;
+    if (!canvas) return { x: 0, y: 0 };
+    
+    const rect = canvas.getBoundingClientRect();
+    const displayWidth = rect.width;
+    const displayHeight = rect.height;
+    const uvSize = Math.min(displayWidth, displayHeight) - 80;
+    const offsetX = (displayWidth - uvSize) / 2 + panOffset.x;
+    const offsetY = (displayHeight - uvSize) / 2 + panOffset.y;
+    const scale = zoom / 100;
+    const scaledSize = uvSize * scale;
+    
+    // 从UV空间转换为屏幕坐标
+    const x = offsetX + u * scaledSize;
+    const y = offsetY + (1 - v) * scaledSize; // 翻转V坐标
+    
+    return { x, y };
+  };
 
   // 鼠标事件处理
   const handleMouseDown = (e: React.MouseEvent<HTMLCanvasElement>) => {
     const canvas = canvasRef.current;
     if (!canvas) return;
     
-    const rect = canvas.getBoundingClientRect();
-    const x = e.clientX - rect.left;
-    const y = e.clientY - rect.top;
+    const { x, y } = getMouseCoordinates(e);
     
-    // 计算UV区域
-    const uvSize = Math.min(canvas.width, canvas.height) - 80;
-    const offsetX = (canvas.width - uvSize) / 2 + panOffset.x;
-    const offsetY = (canvas.height - uvSize) / 2 + panOffset.y;
+    // 计算UV区域（使用显示尺寸）
+    const rect = canvas.getBoundingClientRect();
+    const displayWidth = rect.width;
+    const displayHeight = rect.height;
+    const uvSize = Math.min(displayWidth, displayHeight) - 80;
+    const offsetX = (displayWidth - uvSize) / 2 + panOffset.x;
+    const offsetY = (displayHeight - uvSize) / 2 + panOffset.y;
     const scale = zoom / 100;
     const scaledSize = uvSize * scale;
     
     // 检查是否在贴图控制点上
     const controlPoint = getTextureControlPoint(x, y, offsetX, offsetY, scaledSize);
     
-    if (isDrawingMask) {
-      // 蒙版绘制模式
-      if (maskPath.length === 0) {
-        setMaskPath([{ x, y }]);
-      } else {
-        setMaskPath(prev => [...prev, { x, y }]);
-      }
+    // 预览模式：只允许视图拖拽
+    if (isPreviewMode) {
+      setTextureMode('none');
+      setIsDragging(true);
+      setDragStart({ x, y });
+      dragStartRef.current = { x, y };
+    }
+    // 蒙版编辑模式下的绘制逻辑
+    else if (editMode === 'mask' && currentTool) {
+      startMaskDrawing(x, y);
     } else if (controlPoint) {
       // 贴图控制点交互
       setTextureMode(controlPoint as 'move' | 'resize');
       setIsDragging(true);
       setDragStart({ x, y });
+      dragStartRef.current = { x, y };
     } else if (isMouseInTextureArea(x, y, offsetX, offsetY, scaledSize)) {
       // 贴图拖拽
       setTextureMode('move');
       setIsDragging(true);
       setDragStart({ x, y });
+      dragStartRef.current = { x, y };
     } else {
       // 视图拖拽
       setTextureMode('none');
       setIsDragging(true);
       setDragStart({ x, y });
+      dragStartRef.current = { x, y };
+    }
+  };
+  
+  // 开始蒙版绘制
+  const startMaskDrawing = (x: number, y: number) => {
+    if (!currentTool) return;
+    
+    // 转换为UV坐标
+    const uvCoord = screenToUVCoordinates(x, y);
+    setMaskStartPoint(uvCoord);
+    setIsDrawingMask(true);
+    
+    // 根据工具类型初始化蒙版形状
+    if (currentTool === 'freehand') {
+      // 自由绘制：直接开始记录路径
+      setCurrentMaskShape({
+        type: 'freehand',
+        points: [uvCoord]
+      });
+    } else {
+      // 矩形和圆形：记录起始点
+      setCurrentMaskShape({
+        type: currentTool as 'rectangle' | 'circle',
+        points: [],
+        startPoint: uvCoord,
+        endPoint: uvCoord
+      });
     }
   };
 
@@ -668,31 +910,51 @@ const UVEditorSection: React.FC = () => {
     const canvas = canvasRef.current;
     if (!canvas) return;
     
-    const rect = canvas.getBoundingClientRect();
-    const x = e.clientX - rect.left;
-    const y = e.clientY - rect.top;
+    const { x, y } = getMouseCoordinates(e);
     
-    // 计算UV区域
-    const uvSize = Math.min(canvas.width, canvas.height) - 80;
-    const offsetX = (canvas.width - uvSize) / 2 + panOffset.x;
-    const offsetY = (canvas.height - uvSize) / 2 + panOffset.y;
+    // 计算UV区域（使用显示尺寸）
+    const rect = canvas.getBoundingClientRect();
+    const displayWidth = rect.width;
+    const displayHeight = rect.height;
+    const uvSize = Math.min(displayWidth, displayHeight) - 80;
+    const offsetX = (displayWidth - uvSize) / 2 + panOffset.x;
+    const offsetY = (displayHeight - uvSize) / 2 + panOffset.y;
     const scale = zoom / 100;
     const scaledSize = uvSize * scale;
     
     // 更新悬停状态
     setIsTextureHovered(isMouseInTextureArea(x, y, offsetX, offsetY, scaledSize));
     
-    if (isDragging && dragStart) {
-      const deltaX = x - dragStart.x;
-      const deltaY = y - dragStart.y;
+    // 蒙版绘制中（预览模式下禁用）
+    if (!isPreviewMode && isDrawingMask && currentMaskShape) {
+      const uvCoord = screenToUVCoordinates(x, y);
+      
+      if (currentMaskShape.type === 'freehand') {
+        // 自由绘制：添加新点
+        setCurrentMaskShape(prev => prev ? {
+          ...prev,
+          points: [...prev.points, uvCoord]
+        } : null);
+      } else if (currentMaskShape.startPoint) {
+        // 矩形和圆形：更新结束点
+        setCurrentMaskShape(prev => prev ? {
+          ...prev,
+          endPoint: uvCoord
+        } : null);
+      }
+    } else if (isDragging && dragStartRef.current) {
+      const deltaX = x - dragStartRef.current.x;
+      const deltaY = y - dragStartRef.current.y;
       
       if (textureMode === 'move') {
-        // 移动贴图
+        // 移动贴图 - 使用批量更新
         setTextureTransform(prev => ({
           ...prev,
           x: prev.x + deltaX,
           y: prev.y + deltaY
         }));
+        // 使用RAF节流重绘
+        requestRedraw();
       } else if (textureMode === 'resize') {
         // 缩放贴图
         const scaleChange = deltaX * 0.01;
@@ -700,11 +962,12 @@ const UVEditorSection: React.FC = () => {
           ...prev,
           scale: Math.max(0.1, Math.min(3, prev.scale + scaleChange))
         }));
+        requestRedraw();
       } else if (textureMode === 'rotate') {
         // 旋转贴图
         const centerX = rect.x + rect.width / 2;
         const centerY = rect.y + rect.height / 2;
-        const angle1 = Math.atan2(dragStart.y - centerY, dragStart.x - centerX);
+        const angle1 = Math.atan2(dragStartRef.current.y - centerY, dragStartRef.current.x - centerX);
         const angle2 = Math.atan2(y - centerY, x - centerX);
         let rotationDiff = (angle2 - angle1) * 180 / Math.PI;
         
@@ -712,6 +975,7 @@ const UVEditorSection: React.FC = () => {
           ...prev,
           rotation: (prev.rotation + rotationDiff) % 360
         }));
+        requestRedraw();
       } else {
         // 视图平移
         setPanOffset(prev => ({
@@ -720,57 +984,80 @@ const UVEditorSection: React.FC = () => {
         }));
       }
       
-      setDragStart({ x, y });
+      // 只更新ref，不触发重新渲染
+      dragStartRef.current = { x, y };
     }
   };
 
   const handleMouseUp = () => {
+    // 完成蒙版绘制
+    if (isDrawingMask && currentMaskShape) {
+      finishMaskDrawing();
+    }
+    
     if (textureMode !== 'none') {
       console.log('贴图变换完成:', textureTransform);
     }
     setIsDragging(false);
     setDragStart(null);
+    dragStartRef.current = null;
     setTextureMode('none');
   };
-
-  // 滚轮事件处理 - 贴图旋转
-  const handleWheel = (e: React.WheelEvent<HTMLCanvasElement>) => {
-    if (!activeTexture || !textureImageRef) return;
+  
+  // 完成蒙版绘制
+  const finishMaskDrawing = () => {
+    if (!currentMaskShape) return;
     
-    const canvas = canvasRef.current;
-    if (!canvas) return;
+    // 转换为UV蒙版路径格式
+    let finalPathUV: {u: number, v: number}[] = [];
     
-    const rect = canvas.getBoundingClientRect();
-    const x = e.clientX - rect.left;
-    const y = e.clientY - rect.top;
-    
-    // 计算UV区域
-    const uvSize = Math.min(canvas.width, canvas.height) - 80;
-    const offsetX = (canvas.width - uvSize) / 2 + panOffset.x;
-    const offsetY = (canvas.height - uvSize) / 2 + panOffset.y;
-    const scale = zoom / 100;
-    const scaledSize = uvSize * scale;
-    
-    if (isMouseInTextureArea(x, y, offsetX, offsetY, scaledSize)) {
-      e.preventDefault();
+    if (currentMaskShape.type === 'freehand') {
+      finalPathUV = currentMaskShape.points;
+    } else if (currentMaskShape.type === 'rectangle' && currentMaskShape.startPoint && currentMaskShape.endPoint) {
+      // 生成矩形UV路径
+      const { startPoint, endPoint } = currentMaskShape;
+      finalPathUV = [
+        { u: startPoint.u, v: startPoint.v },
+        { u: endPoint.u, v: startPoint.v },
+        { u: endPoint.u, v: endPoint.v },
+        { u: startPoint.u, v: endPoint.v },
+        { u: startPoint.u, v: startPoint.v } // 闭合
+      ];
+    } else if (currentMaskShape.type === 'circle' && currentMaskShape.startPoint && currentMaskShape.endPoint) {
+      // 生成圆形UV路径
+      const { startPoint, endPoint } = currentMaskShape;
+      const centerU = startPoint.u;
+      const centerV = startPoint.v;
+      const radiusU = Math.abs(endPoint.u - startPoint.u);
+      const radiusV = Math.abs(endPoint.v - startPoint.v);
+      const radius = Math.sqrt(radiusU * radiusU + radiusV * radiusV);
       
-      if (e.ctrlKey || e.metaKey) {
-        // Ctrl+滚轮：缩放贴图
-        const scaleChange = e.deltaY > 0 ? -0.1 : 0.1;
-        setTextureTransform(prev => ({
-          ...prev,
-          scale: Math.max(0.1, Math.min(3, prev.scale + scaleChange))
-        }));
-      } else {
-        // 普通滚轮：旋转贴图
-        const rotationChange = e.deltaY > 0 ? 15 : -15;
-        setTextureTransform(prev => ({
-          ...prev,
-          rotation: (prev.rotation + rotationChange) % 360
-        }));
+      // 生成圆形点
+      finalPathUV = [];
+      const segments = 32; // 圆形分段数
+      for (let i = 0; i <= segments; i++) {
+        const angle = (i / segments) * 2 * Math.PI;
+        finalPathUV.push({
+          u: centerU + Math.cos(angle) * radius,
+          v: centerV + Math.sin(angle) * radius
+        });
       }
     }
+    
+    if (finalPathUV.length > 2) {
+      setMaskPathUV(finalPathUV);
+      // 同时更新屏幕坐标路径（保持兼容性）
+      const screenPath = finalPathUV.map(uvPoint => uvToScreenCoordinates(uvPoint.u, uvPoint.v));
+      setMaskPath(screenPath);
+      message.success(`蒙版绘制完成！使用${currentMaskShape.type === 'rectangle' ? '矩形' : currentMaskShape.type === 'circle' ? '圆形' : '画笔'}工具`);
+    }
+    
+    // 重置绘制状态
+    setIsDrawingMask(false);
+    setCurrentMaskShape(null);
+    setMaskStartPoint(null);
   };
+
 
   // 应用贴图
   const applyTexture = () => {
@@ -799,10 +1086,97 @@ const UVEditorSection: React.FC = () => {
     message.info('视图已重置');
   };
 
-  // 重新绘制
+  // 自动定位贴图到蒙版中心并缩放适配
+  const autoPositionTextureToMask = (textureFile: any) => {
+    if (regions.length === 0) {
+      console.warn('没有蒙版区域，无法自动定位贴图');
+      return;
+    }
+
+    // 获取第一个蒙版作为参考（支持单蒙版模式）
+    const maskRegion = regions[0];
+    
+    // 获取canvas相关参数
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    
+    const rect = canvas.getBoundingClientRect();
+    const displayWidth = rect.width;
+    const displayHeight = rect.height;
+    const uvSize = Math.min(displayWidth, displayHeight) - 80;
+    const scale = zoom / 100;
+    const scaledSize = uvSize * scale;
+    const offsetX = (displayWidth - uvSize) / 2 + panOffset.x;
+    const offsetY = (displayHeight - uvSize) / 2 + panOffset.y;
+
+    // 将UV坐标转换为屏幕坐标
+    const maskCenterU = (maskRegion.uvMapping.u1 + maskRegion.uvMapping.u2) / 2;
+    const maskCenterV = (maskRegion.uvMapping.v1 + maskRegion.uvMapping.v2) / 2;
+    const maskWidthU = Math.abs(maskRegion.uvMapping.u2 - maskRegion.uvMapping.u1);
+    const maskHeightV = Math.abs(maskRegion.uvMapping.v2 - maskRegion.uvMapping.v1);
+    
+    // 计算蒙版在UV空间中的大小（取较小的一边作为参考）
+    const maskSizeU = Math.min(maskWidthU, maskHeightV);
+    
+    // 计算贴图应该的缩放比例，确保贴图稍微小于蒙版区域（90%）
+    const maxTextureScale = maskSizeU * 0.9; // 预留10%的边距
+    const targetScale = Math.min(maxTextureScale, 1.0); // 最大不超过原始大小
+    
+    // 计算贴图应该的偏移量，让贴图中心对齐蒙版中心
+    // UV空间中心是(0.5, 0.5)，需要计算相对于中心的偏移
+    const centerOffsetU = maskCenterU - 0.5;
+    const centerOffsetV = maskCenterV - 0.5;
+    
+    // 转换为屏幕坐标偏移
+    const screenOffsetX = centerOffsetU * scaledSize;
+    const screenOffsetY = -centerOffsetV * scaledSize; // V坐标需要翻转
+    
+    // 设置贴图变换
+    setTextureTransform({
+      x: screenOffsetX,
+      y: screenOffsetY,
+      scale: targetScale,
+      rotation: 0
+    });
+
+    console.log('自动定位贴图:', {
+      maskCenter: { u: maskCenterU, v: maskCenterV },
+      maskSize: maskSizeU,
+      targetScale,
+      offset: { x: screenOffsetX, y: screenOffsetY }
+    });
+
+    message.success(`艹！贴图已自动定位到蒙版中心，缩放比例: ${(targetScale * 100).toFixed(0)}%`);
+  };
+
+  // 初始化高DPI画布
+  useEffect(() => {
+    setupHighDPICanvas();
+  }, [setupHighDPICanvas]);
+
+  // 监听窗口大小变化，重新设置画布
+  useEffect(() => {
+    const handleResize = () => {
+      setupHighDPICanvas();
+    };
+    
+    window.addEventListener('resize', handleResize);
+    return () => window.removeEventListener('resize', handleResize);
+  }, [setupHighDPICanvas]);
+
+  // 重新绘制 - 直接触发drawUVEditor，避免循环依赖
   useEffect(() => {
     drawUVEditor();
-  }, [drawUVEditor]);
+  }, [selectedMesh, currentPrimitive, zoom, panOffset, activeTexture, maskPath, maskPathUV, showWireframe, currentMaskShape, textureTransform, selectedNode, nodes, meshes, selectedNodeId, selectedPrimitive]);
+
+  // 清理RAF
+  useEffect(() => {
+    return () => {
+      if (animationFrameRef.current) {
+        cancelAnimationFrame(animationFrameRef.current);
+      }
+    };
+  }, []);
 
   // 获取当前蒙版
   const activeMask = regions.find(r => r.id === activeRegionId);
@@ -819,24 +1193,54 @@ const UVEditorSection: React.FC = () => {
       title="🎨 UV展开编辑器" 
       size="small"
       style={{ background: '#404040', borderColor: '#555555' }}
-      headStyle={{ color: '#ffffff', borderBottom: '1px solid #555555' }}
-      bodyStyle={{ padding: '12px' }}
+      styles={{ 
+        header: { color: '#ffffff', borderBottom: '1px solid #555555' },
+        body: { padding: '12px' }
+      }}
     >
       {/* 编辑模式切换 */}
       <div style={{ marginBottom: '16px' }}>
         <Text style={{ color: '#cccccc', fontSize: '14px', fontWeight: 'bold', marginBottom: '8px', display: 'block' }}>
           编辑模式:
         </Text>
-        <Segmented 
-          size="small"
-          value={editMode}
-          onChange={(value) => setEditMode(value as 'texture' | 'mask')}
-          options={[
-            { label: '🖼️ 贴图编辑', value: 'texture' },
-            { label: '🎭 蒙版编辑', value: 'mask' }
-          ]}
-          style={{ background: '#3c3c3c' }}
-        />
+        <Space direction="vertical" style={{ width: '100%' }}>
+          <Segmented 
+            size="small"
+            value={editMode}
+            onChange={(value) => handleModeChange(value as 'texture' | 'mask')}
+            options={[
+              { label: '🖼️ 贴图编辑', value: 'texture' },
+              { label: '🎭 蒙版编辑', value: 'mask' }
+            ]}
+            style={{ background: '#3c3c3c' }}
+          />
+          
+          {/* 预览模式开关 */}
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '8px 12px', background: '#3c3c3c', borderRadius: '6px' }}>
+            <Space>
+              <SearchOutlined style={{ color: '#1890ff' }} />
+              <Text style={{ color: '#cccccc', fontSize: '13px' }}>
+                预览模式
+              </Text>
+            </Space>
+            <Switch 
+              size="small"
+              checked={isPreviewMode}
+              onChange={(checked) => {
+                setIsPreviewMode(checked);
+                if (checked) {
+                  message.info('预览模式：可拖拽查看，使用进度条缩放');
+                }
+              }}
+            />
+          </div>
+          
+          {isPreviewMode && (
+            <div style={{ fontSize: '11px', color: '#888888', padding: '4px 8px', background: '#2a2a2a', borderRadius: '4px' }}>
+              💡 预览模式下：鼠标拖拽移动，使用下方进度条缩放
+            </div>
+          )}
+        </Space>
       </div>
 
       {/* 控制面板 */}
@@ -854,25 +1258,6 @@ const UVEditorSection: React.FC = () => {
                 上传贴图
               </Button>
             </Upload>
-            
-            <Button
-              type={isDrawingMask ? 'primary' : 'default'}
-              size="small"
-              icon={<EditOutlined />}
-              onClick={() => setIsDrawingMask(!isDrawingMask)}
-              disabled={!selectedMesh || !currentPrimitive?.uvCoordinates}
-            >
-              {isDrawingMask ? '完成蒙版' : '绘制蒙版'}
-            </Button>
-            
-            <Button
-              type={showWireframe ? 'primary' : 'default'}
-              size="small"
-              icon={<EyeOutlined />}
-              onClick={() => setShowWireframe(!showWireframe)}
-            >
-              线框
-            </Button>
             
             <Button
               size="small"
@@ -895,7 +1280,7 @@ const UVEditorSection: React.FC = () => {
           // 蒙版编辑模式按钮
           <Space split={<Divider type="vertical" />} wrap style={{ marginBottom: '8px', width: '100%' }}>
             {/* 蒙版工具选择 */}
-            <Text style={{ color: '#cccccc', fontSize: '12px' }}>工具:</Text>
+            <Text style={{ color: '#cccccc', fontSize: '12px' }}>绘制工具:</Text>
             {maskTools.map(tool => (
               <Button
                 key={tool.key}
@@ -909,31 +1294,15 @@ const UVEditorSection: React.FC = () => {
             ))}
             
             <Button 
-              type="primary" 
-              size="small" 
-              icon={<PlusOutlined />}
-              disabled={isEditing}
-              title="新建蒙版"
-            >
-              新建
-            </Button>
-            
-            <Button 
               danger 
-              size="small" 
-              icon={<DeleteOutlined />}
-              disabled={!activeMask || isEditing}
-              onClick={() => activeMask && dispatch(deleteMask(activeMask.id))}
-              title="删除当前蒙版"
-            />
-            
-            <Button 
               size="small" 
               icon={<ClearOutlined />}
               disabled={regions.length === 0 || isEditing}
               onClick={() => dispatch(clearAllMasks())}
-              title="清除所有蒙版"
-            />
+              title="清除蒙版重新开始"
+            >
+              清除蒙版
+            </Button>
             
             <Button
               type={showWireframe ? 'primary' : 'default'}
@@ -979,6 +1348,17 @@ const UVEditorSection: React.FC = () => {
             >
               重置贴图
             </Button>
+            {/* 自动定位按钮 - 仅在存在蒙版时显示 */}
+            {regions.length > 0 && (
+              <Button
+                size="small"
+                icon={<SearchOutlined />}
+                onClick={() => activeTexture && autoPositionTextureToMask(activeTexture)}
+                title="自动定位到蒙版中心"
+              >
+                自动定位
+              </Button>
+            )}
           </Space>
         )}
         
@@ -1081,8 +1461,8 @@ const UVEditorSection: React.FC = () => {
         <ZoomOutOutlined style={{ color: '#888888' }} />
         <Slider
           style={{ flex: 1 }}
-          min={50}
-          max={300}
+          min={25}
+          max={500}
           value={zoom}
           onChange={setZoom}
           tooltip={{ formatter: (value) => `${value}%` }}
@@ -1091,6 +1471,33 @@ const UVEditorSection: React.FC = () => {
         <span style={{ color: '#cccccc', fontSize: '12px', minWidth: '40px' }}>
           {zoom}%
         </span>
+        {/* 快捷缩放按钮 */}
+        <Space.Compact size="small">
+          <Button 
+            size="small" 
+            onClick={() => setZoom(50)}
+            type={zoom === 50 ? 'primary' : 'default'}
+            title="50%"
+          >
+            50%
+          </Button>
+          <Button 
+            size="small" 
+            onClick={() => setZoom(100)}
+            type={zoom === 100 ? 'primary' : 'default'}
+            title="100%"
+          >
+            100%
+          </Button>
+          <Button 
+            size="small" 
+            onClick={() => setZoom(200)}
+            type={zoom === 200 ? 'primary' : 'default'}
+            title="200%"
+          >
+            200%
+          </Button>
+        </Space.Compact>
       </div>
 
       {/* 当前编辑信息 */}
@@ -1116,21 +1523,24 @@ const UVEditorSection: React.FC = () => {
       {/* UV画布 */}
       <canvas
         ref={canvasRef}
-        width={400}
-        height={400}
         style={{
           width: '100%',
           height: '400px',
           border: '2px solid #555555',
           borderRadius: '4px',
-          cursor: isDrawingMask ? 'crosshair' : isDragging ? 'grabbing' : 'grab',
-          background: '#1a1a1a'
+          cursor: editMode === 'mask' && currentTool ? 'crosshair' : isDragging ? 'grabbing' : isPreviewMode ? 'grab' : 'grab',
+          background: '#1a1a1a',
+          display: 'block',
+          touchAction: 'none', // 禁用触摸滚动
+          overscrollBehavior: 'contain', // 防止滚动链
+          userSelect: 'none', // 禁用文本选择
+          msUserSelect: 'none',
+          WebkitUserSelect: 'none' // 修复大小写
         }}
         onMouseDown={handleMouseDown}
         onMouseMove={handleMouseMove}
         onMouseUp={handleMouseUp}
         onMouseLeave={handleMouseUp}
-        onWheel={handleWheel}
       />
 
       {/* 应用贴图列表 */}
