@@ -16,6 +16,7 @@ interface ModelProps {
 const Model: React.FC<ModelProps> = ({ url }) => {
   const { scene, animations } = useGLTF(url);
   const modelRef = useRef<THREE.Group>(null);
+  const { appliedTextures, uploadedTextures } = useSelector((state: RootState) => state.texture);
   
   useEffect(() => {
     if (modelRef.current && scene) {
@@ -38,6 +39,69 @@ const Model: React.FC<ModelProps> = ({ url }) => {
       console.log(`动画数量: ${animations.length}`);
     }
   }, [scene, animations]);
+
+  // 应用贴图到模型
+  useEffect(() => {
+    if (!scene || appliedTextures.length === 0) return;
+
+    console.log(`老王我开始应用 ${appliedTextures.length} 个贴图到3D模型...`);
+
+    // 遍历场景中的所有网格
+    scene.traverse((child) => {
+      if (child instanceof THREE.Mesh && child.material) {
+        // 为每个网格应用第一个可用的贴图（简化实现）
+        if (appliedTextures.length > 0) {
+          const appliedTexture = appliedTextures[0]; // 使用第一个应用的贴图
+          const textureFile = uploadedTextures.find(t => t.id === appliedTexture.textureId);
+          
+          if (textureFile) {
+            // 加载贴图
+            const loader = new THREE.TextureLoader();
+            loader.load(
+              textureFile.url,
+              (texture) => {
+                // 配置贴图
+                texture.wrapS = THREE.RepeatWrapping;
+                texture.wrapT = THREE.RepeatWrapping;
+                texture.flipY = false; // GLB模型通常不需要翻转
+                
+                // 应用贴图变换
+                texture.repeat.set(appliedTexture.scale, appliedTexture.scale);
+                texture.rotation = (appliedTexture.rotation * Math.PI) / 180;
+                texture.center.set(0.5, 0.5);
+                
+                // 克隆材质以避免影响原始材质
+                let material = child.material;
+                if (Array.isArray(material)) {
+                  material = material[0]; // 使用第一个材质
+                }
+                
+                const newMaterial = material.clone();
+                
+                // 根据材质类型应用贴图
+                if (newMaterial instanceof THREE.MeshStandardMaterial || 
+                    newMaterial instanceof THREE.MeshBasicMaterial ||
+                    newMaterial instanceof THREE.MeshPhongMaterial) {
+                  newMaterial.map = texture;
+                  newMaterial.transparent = appliedTexture.opacity < 1;
+                  newMaterial.opacity = appliedTexture.opacity;
+                  newMaterial.needsUpdate = true;
+                }
+                
+                child.material = newMaterial;
+                
+                console.log(`艹！贴图 ${textureFile.originalName} 已成功应用到网格！`);
+              },
+              undefined,
+              (error) => {
+                console.error('艹！贴图加载失败:', error);
+              }
+            );
+          }
+        }
+      }
+    });
+  }, [scene, appliedTextures, uploadedTextures]);
 
   return (
     <group ref={modelRef}>
@@ -62,6 +126,7 @@ const LoadingFallback: React.FC = () => (
  */
 const Scene3DViewer: React.FC = () => {
   const { modelId, loading, modelName } = useSelector((state: RootState) => state.model);
+  const { appliedTextures, uploadedTextures } = useSelector((state: RootState) => state.texture);
 
   if (loading) {
     return (
@@ -182,9 +247,29 @@ const Scene3DViewer: React.FC = () => {
           padding: '8px 12px',
           borderRadius: '4px',
           fontSize: '14px',
-          backdropFilter: 'blur(4px)'
+          backdropFilter: 'blur(4px)',
+          minWidth: '200px'
         }}>
-          📁 {modelName}
+          <div>📁 {modelName}</div>
+          {appliedTextures.length > 0 && (
+            <div style={{ 
+              fontSize: '12px', 
+              color: '#52c41a', 
+              marginTop: '4px',
+              borderTop: '1px solid rgba(255,255,255,0.2)',
+              paddingTop: '4px'
+            }}>
+              🎨 已应用贴图: {appliedTextures.length} 个
+              {appliedTextures.map((applied, index) => {
+                const texture = uploadedTextures.find(t => t.id === applied.textureId);
+                return (
+                  <div key={applied.id} style={{ fontSize: '10px', color: '#cccccc', marginLeft: '12px' }}>
+                    • {texture?.originalName || '未知贴图'}
+                  </div>
+                );
+              })}
+            </div>
+          )}
         </div>
       )}
       
