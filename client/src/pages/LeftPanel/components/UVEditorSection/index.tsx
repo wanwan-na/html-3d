@@ -1,6 +1,6 @@
 import React, { useRef, useEffect, useState, useCallback } from 'react';
 import { Card, Button, Divider, Space, Slider, message } from 'antd';
-import { ZoomInOutlined, ZoomOutOutlined, ReloadOutlined, EditOutlined } from '@ant-design/icons';
+import { ZoomInOutlined, ZoomOutOutlined, ReloadOutlined, EditOutlined, DragOutlined } from '@ant-design/icons';
 import { useSelector } from 'react-redux';
 import { RootState } from '@store';
 
@@ -10,12 +10,29 @@ import { RootState } from '@store';
  */
 const UVEditorSection: React.FC = () => {
   const canvasRef = useRef<HTMLCanvasElement>(null);
+  const textureImageRef = useRef<HTMLImageElement | null>(null);
+  
+  // 视图状态
   const [zoom, setZoom] = useState(100);
+  
+  // 绘制模式
   const [isDrawing, setIsDrawing] = useState(false);
   const [maskMode, setMaskMode] = useState(false);
   const [maskPath, setMaskPath] = useState<{x: number, y: number}[]>([]);
   
+  // 贴图拖拽状态
+  const [textureMode, setTextureMode] = useState(false);
+  const [isDragging, setIsDragging] = useState(false);
+  const [dragStart, setDragStart] = useState<{x: number, y: number} | null>(null);
+  const [textureTransform, setTextureTransform] = useState({
+    x: 0,
+    y: 0,
+    scale: 1,
+    rotation: 0
+  });
+  
   const { nodes, meshes, selectedNodeId } = useSelector((state: RootState) => state.model);
+  const { uploadedTextures, activeTextureId, textureSettings } = useSelector((state: RootState) => state.texture);
 
   // 绘制UV展开图
   const drawUVLayout = useCallback(() => {
@@ -43,11 +60,16 @@ const UVEditorSection: React.FC = () => {
       drawAllUVMappings(ctx, canvas.width, canvas.height);
     }
     
+    // 绘制贴图（如果有选中的贴图）
+    if (activeTextureId && textureImageRef.current) {
+      drawTexture(ctx, canvas.width, canvas.height);
+    }
+    
     // 绘制蒙版路径
     if (maskPath.length > 0) {
       drawMaskPath(ctx, maskPath);
     }
-  }, [selectedNodeId, maskPath, zoom]);
+  }, [selectedNodeId, maskPath, zoom, activeTextureId, textureTransform]);
 
   // 绘制UV网格
   const drawUVGrid = (ctx: CanvasRenderingContext2D, width: number, height: number) => {
@@ -186,6 +208,92 @@ const UVEditorSection: React.FC = () => {
     }
   };
 
+  // 绘制贴图
+  const drawTexture = (ctx: CanvasRenderingContext2D, canvasWidth: number, canvasHeight: number) => {
+    const image = textureImageRef.current;
+    if (!image) return;
+
+    const uvSize = Math.min(canvasWidth, canvasHeight) - 40;
+    const offsetX = (canvasWidth - uvSize) / 2;
+    const offsetY = (canvasHeight - uvSize) / 2;
+    
+    // 应用贴图变换
+    ctx.save();
+    
+    // 计算贴图位置和尺寸
+    const textureSize = uvSize * textureTransform.scale * textureSettings.scale;
+    const textureX = offsetX + textureTransform.x + (uvSize - textureSize) / 2;
+    const textureY = offsetY + textureTransform.y + (uvSize - textureSize) / 2;
+    
+    // 设置透明度
+    ctx.globalAlpha = textureSettings.opacity;
+    
+    // 如果有蒙版路径，设置剪切区域
+    if (maskPath.length > 2) {
+      ctx.beginPath();
+      maskPath.forEach((point, index) => {
+        if (index === 0) {
+          ctx.moveTo(point.x, point.y);
+        } else {
+          ctx.lineTo(point.x, point.y);
+        }
+      });
+      ctx.closePath();
+      ctx.clip();
+    }
+    
+    // 应用旋转
+    if (textureSettings.rotation !== 0) {
+      const centerX = textureX + textureSize / 2;
+      const centerY = textureY + textureSize / 2;
+      
+      ctx.translate(centerX, centerY);
+      ctx.rotate(textureSettings.rotation * Math.PI / 180);
+      ctx.translate(-centerX, -centerY);
+    }
+    
+    // 绘制贴图
+    ctx.drawImage(
+      image,
+      textureX,
+      textureY,
+      textureSize,
+      textureSize
+    );
+    
+    // 绘制贴图边框（拖拽模式下）
+    if (textureMode) {
+      ctx.strokeStyle = '#00ff00';
+      ctx.lineWidth = 2;
+      ctx.setLineDash([5, 5]);
+      ctx.strokeRect(textureX, textureY, textureSize, textureSize);
+      ctx.setLineDash([]);
+      
+      // 绘制控制点
+      const handleSize = 8;
+      ctx.fillStyle = '#00ff00';
+      
+      // 四个角的控制点
+      const corners = [
+        { x: textureX, y: textureY },
+        { x: textureX + textureSize, y: textureY },
+        { x: textureX + textureSize, y: textureY + textureSize },
+        { x: textureX, y: textureY + textureSize }
+      ];
+      
+      corners.forEach(corner => {
+        ctx.fillRect(
+          corner.x - handleSize / 2,
+          corner.y - handleSize / 2,
+          handleSize,
+          handleSize
+        );
+      });
+    }
+    
+    ctx.restore();
+  };
+
   // 绘制蒙版路径
   const drawMaskPath = (ctx: CanvasRenderingContext2D, path: {x: number, y: number}[]) => {
     if (path.length < 2) return;
@@ -240,8 +348,6 @@ const UVEditorSection: React.FC = () => {
 
   // 处理鼠标事件
   const handleMouseDown = (e: React.MouseEvent<HTMLCanvasElement>) => {
-    if (!maskMode) return;
-    
     const canvas = canvasRef.current;
     if (!canvas) return;
     
@@ -249,13 +355,18 @@ const UVEditorSection: React.FC = () => {
     const x = e.clientX - rect.left;
     const y = e.clientY - rect.top;
     
-    setIsDrawing(true);
-    setMaskPath([{ x, y }]);
+    if (textureMode && activeTextureId) {
+      // 贴图拖拽模式
+      setIsDragging(true);
+      setDragStart({ x, y });
+    } else if (maskMode) {
+      // 蒙版绘制模式
+      setIsDrawing(true);
+      setMaskPath([{ x, y }]);
+    }
   };
 
   const handleMouseMove = (e: React.MouseEvent<HTMLCanvasElement>) => {
-    if (!isDrawing || !maskMode) return;
-    
     const canvas = canvasRef.current;
     if (!canvas) return;
     
@@ -263,14 +374,35 @@ const UVEditorSection: React.FC = () => {
     const x = e.clientX - rect.left;
     const y = e.clientY - rect.top;
     
-    setMaskPath(prev => [...prev, { x, y }]);
+    if (isDragging && dragStart && textureMode && activeTextureId) {
+      // 贴图拖拽
+      const deltaX = x - dragStart.x;
+      const deltaY = y - dragStart.y;
+      
+      setTextureTransform(prev => ({
+        ...prev,
+        x: prev.x + deltaX,
+        y: prev.y + deltaY
+      }));
+      
+      setDragStart({ x, y });
+    } else if (isDrawing && maskMode) {
+      // 蒙版绘制
+      setMaskPath(prev => [...prev, { x, y }]);
+    }
   };
 
   const handleMouseUp = () => {
-    if (isDrawing && maskPath.length > 2) {
+    if (isDragging && textureMode) {
+      setIsDragging(false);
+      setDragStart(null);
+      message.info('贴图位置已更新');
+    } else if (isDrawing && maskPath.length > 2) {
       message.success(`蒙版区域创建成功！包含 ${maskPath.length} 个控制点`);
+      setIsDrawing(false);
+    } else {
+      setIsDrawing(false);
     }
-    setIsDrawing(false);
   };
 
   // 清除蒙版
@@ -285,12 +417,35 @@ const UVEditorSection: React.FC = () => {
     message.info('视图已重置');
   };
 
+  // 加载贴图图片
+  useEffect(() => {
+    if (activeTextureId) {
+      const activeTexture = uploadedTextures.find(t => t.id === activeTextureId);
+      if (activeTexture) {
+        const image = new Image();
+        image.crossOrigin = 'anonymous';
+        image.onload = () => {
+          textureImageRef.current = image;
+          drawUVLayout(); // 重新绘制以显示贴图
+        };
+        image.onerror = () => {
+          console.error('贴图加载失败:', activeTexture.url);
+          message.error('贴图加载失败');
+        };
+        image.src = activeTexture.url;
+      }
+    } else {
+      textureImageRef.current = null;
+    }
+  }, [activeTextureId, uploadedTextures]);
+
   // 重新绘制
   useEffect(() => {
     drawUVLayout();
   }, [drawUVLayout]);
 
   const selectedNode = nodes.find(n => n.id === selectedNodeId);
+  const activeTexture = uploadedTextures.find(t => t.id === activeTextureId);
 
   return (
     <Card 
@@ -307,15 +462,34 @@ const UVEditorSection: React.FC = () => {
             type={maskMode ? 'primary' : 'default'}
             size="small"
             icon={<EditOutlined />}
-            onClick={() => setMaskMode(!maskMode)}
+            onClick={() => {
+              setMaskMode(!maskMode);
+              if (!maskMode) setTextureMode(false); // 退出贴图模式
+            }}
           >
             {maskMode ? '退出绘制' : '绘制蒙版'}
           </Button>
           
           <Button
+            type={textureMode ? 'primary' : 'default'}
+            size="small"
+            icon={<DragOutlined />}
+            onClick={() => {
+              setTextureMode(!textureMode);
+              if (!textureMode) setMaskMode(false); // 退出蒙版模式
+            }}
+            disabled={!activeTextureId}
+          >
+            {textureMode ? '退出拖拽' : '拖拽贴图'}
+          </Button>
+          
+          <Button
             size="small"
             icon={<ReloadOutlined />}
-            onClick={resetView}
+            onClick={() => {
+              resetView();
+              setTextureTransform({ x: 0, y: 0, scale: 1, rotation: 0 });
+            }}
           >
             重置
           </Button>
@@ -360,6 +534,23 @@ const UVEditorSection: React.FC = () => {
         </div>
       )}
 
+      {/* 当前贴图信息 */}
+      {activeTexture && (
+        <div style={{ marginBottom: '12px', padding: '8px', background: '#333333', borderRadius: '4px' }}>
+          <div style={{ color: '#52c41a', fontSize: '12px' }}>
+            🖼️ 当前贴图: {activeTexture.originalName}
+          </div>
+          <div style={{ color: '#888888', fontSize: '11px' }}>
+            尺寸: {activeTexture.width}×{activeTexture.height} | 大小: {activeTexture.formattedSize}
+          </div>
+          {textureMode && (
+            <div style={{ color: '#faad14', fontSize: '11px', marginTop: '4px' }}>
+              🎯 拖拽模式：可以在UV区域内移动和调整贴图
+            </div>
+          )}
+        </div>
+      )}
+
       {/* UV画布 */}
       <canvas
         ref={canvasRef}
@@ -370,7 +561,7 @@ const UVEditorSection: React.FC = () => {
           height: '300px',
           border: '2px solid #555555',
           borderRadius: '4px',
-          cursor: maskMode ? 'crosshair' : 'default',
+          cursor: textureMode ? 'move' : maskMode ? 'crosshair' : 'default',
           background: '#2a2a2a'
         }}
         onMouseDown={handleMouseDown}

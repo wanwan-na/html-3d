@@ -1,9 +1,15 @@
 import React from 'react';
-import { Card, Upload, Row, Col, Image, Button, Slider, Typography, Space, Empty } from 'antd';
+import { Card, Upload, Row, Col, Image, Button, Slider, Typography, Space, Empty, message } from 'antd';
 import { PlusOutlined, CloudUploadOutlined } from '@ant-design/icons';
 import { useSelector, useDispatch } from 'react-redux';
 import { RootState } from '@store';
-import { selectTexture, updateTextureSettings } from '@store/slices/textureSlice';
+import { 
+  selectTexture, 
+  updateTextureSettings, 
+  setUploading, 
+  setUploadError, 
+  addUploadedTexture 
+} from '@store/slices/textureSlice';
 
 const { Text } = Typography;
 
@@ -20,13 +26,74 @@ const TextureManagerSection: React.FC = () => {
     action: '/api/upload/texture',
     accept: '.jpg,.jpeg,.png,.webp',
     showUploadList: false,
-    beforeUpload: () => {
-      // TODO: 实现上传前验证
+    beforeUpload: (file: File) => {
+      // 验证文件格式和大小
+      const isImage = file.type.startsWith('image/');
+      if (!isImage) {
+        message.error('艹！只支持图片格式文件');
+        return false;
+      }
+      
+      const isLt10M = file.size / 1024 / 1024 < 10;
+      if (!isLt10M) {
+        message.error('艹！贴图文件不能超过10MB');
+        return false;
+      }
+      
+      // 开始上传，设置状态
+      dispatch(setUploading(true));
+      message.loading('老王我正在上传贴图...', 0);
+      
       return true;
     },
     onChange: (info: any) => {
-      // TODO: 实现上传状态处理
       console.log('贴图上传状态:', info);
+      
+      const { status, response } = info.file;
+      
+      if (status === 'uploading') {
+        console.log('贴图上传中...');
+      } else if (status === 'done') {
+        message.destroy(); // 清除loading消息
+        
+        if (response && response.file && response.imageInfo) {
+          // 解析后端返回的贴图数据并更新Redux状态
+          const { file: fileInfo, imageInfo } = response;
+          
+          const textureFile = {
+            id: fileInfo.id,
+            name: fileInfo.filename,
+            originalName: fileInfo.originalName,
+            filename: fileInfo.filename,
+            size: fileInfo.size,
+            formattedSize: fileInfo.formattedSize,
+            mimetype: fileInfo.mimetype,
+            uploadTime: fileInfo.uploadTime,
+            url: fileInfo.url,
+            thumbnailUrl: fileInfo.thumbnailUrl,
+            width: imageInfo.width,
+            height: imageInfo.height,
+            format: imageInfo.format,
+            hasAlpha: imageInfo.hasAlpha,
+            channels: imageInfo.channels
+          };
+          
+          dispatch(addUploadedTexture(textureFile));
+          dispatch(selectTexture(textureFile.id)); // 自动选中新上传的贴图
+          
+          message.success(`艹！贴图上传成功！尺寸: ${imageInfo.width}×${imageInfo.height}, 大小: ${fileInfo.formattedSize}`);
+          
+          console.log('贴图解析数据:', { fileInfo, imageInfo });
+        } else {
+          dispatch(setUploadError('上传成功但解析数据格式错误'));
+          message.error('艹！上传成功但数据格式有问题');
+        }
+      } else if (status === 'error') {
+        message.destroy(); // 清除loading消息
+        dispatch(setUploadError('贴图文件上传失败'));
+        message.error('艹！贴图文件上传失败了');
+        console.error('贴图上传错误:', info.file.error);
+      }
     }
   };
 
