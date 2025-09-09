@@ -4,7 +4,7 @@ import { ZoomInOutlined, ZoomOutOutlined, ReloadOutlined, EditOutlined, SaveOutl
 import { useSelector, useDispatch } from 'react-redux';
 import { RootState } from '@store';
 import { applyTextureToMask, addUploadedTexture, selectTexture, setUploading, setUploadError } from '@store/slices/textureSlice';
-import { setCurrentTool, selectMask, deleteMask, clearAllMasks } from '@store/slices/maskSlice';
+import { setCurrentTool, selectMask, deleteMask, clearAllMasks, startCreatingMask, finishCreatingMask, updateCreatingMask, cancelCreatingMask } from '@store/slices/maskSlice';
 
 const { Text } = Typography;
 const { Option } = Select;
@@ -63,10 +63,14 @@ const UVEditorSection: React.FC = () => {
   // 贴图交互状态
   const [textureMode, setTextureMode] = useState<'none' | 'move' | 'resize' | 'rotate'>('none');
   const [textureTransform, setTextureTransform] = useState({
+    // 基于蒙版区域的相对坐标 (-1 到 1，中心为0,0)
+    maskRelativeX: 0,  // 蒙版区域内的相对X位置
+    maskRelativeY: 0,  // 蒙版区域内的相对Y位置
+    scale: 1,         // 相对于蒙版区域大小的缩放比例
+    rotation: 0,      // 旋转角度（度）
+    // 保留旧的属性以兼容没有蒙版的情况
     x: 0,
-    y: 0,
-    scale: 1,
-    rotation: 0
+    y: 0
   });
   
   // 贴图上传配置
@@ -189,17 +193,62 @@ const UVEditorSection: React.FC = () => {
     }
   }, [activeTexture]);
 
-  // 计算贴图区域
+  // 计算贴图区域 - 基于蒙版区域坐标系
   const getTextureRect = (offsetX: number, offsetY: number, size: number) => {
-    const textureSize = size * 0.6 * textureTransform.scale;
-    const textureX = offsetX + size / 2 - textureSize / 2 + textureTransform.x;
-    const textureY = offsetY + size / 2 - textureSize / 2 + textureTransform.y;
+    // 如果没有蒙版，回退到中心位置
+    if (regions.length === 0) {
+      const textureSize = size * 0.6 * textureTransform.scale;
+      const textureX = offsetX + size / 2 - textureSize / 2;
+      const textureY = offsetY + size / 2 - textureSize / 2;
+      
+      return {
+        x: textureX,
+        y: textureY,
+        width: textureSize,
+        height: textureSize
+      };
+    }
+    
+    // 使用第一个蒙版区域作为参考
+    const maskRegion = regions[0];
+    if (!maskRegion.uvMapping) {
+      return { x: 0, y: 0, width: 0, height: 0 };
+    }
+    
+    // 计算蒙版区域的屏幕坐标
+    const maskUV = maskRegion.uvMapping;
+    const maskTopLeft = uvToScreenCoordinates(
+      Math.min(maskUV.u1, maskUV.u2), 
+      Math.max(maskUV.v1, maskUV.v2)  // 注意V坐标翻转
+    );
+    const maskBottomRight = uvToScreenCoordinates(
+      Math.max(maskUV.u1, maskUV.u2), 
+      Math.min(maskUV.v1, maskUV.v2)
+    );
+    
+    // 蒙版区域的屏幕尺寸和中心
+    const maskWidth = maskBottomRight.x - maskTopLeft.x;
+    const maskHeight = maskBottomRight.y - maskTopLeft.y;
+    const maskCenterX = maskTopLeft.x + maskWidth / 2;
+    const maskCenterY = maskTopLeft.y + maskHeight / 2;
+    
+    // 贴图大小相对于蒙版区域（取蒙版宽高的较小值作为基准）
+    const maskBaseSize = Math.min(maskWidth, maskHeight);
+    const textureSize = maskBaseSize * textureTransform.scale;
+    
+    // 基于蒙版中心的贴图位置
+    // maskRelativeX 和 maskRelativeY 范围是 -1 到 1
+    // 0,0 表示蒙版中心，1 表示蒙版边缘
+    const textureX = maskCenterX + (textureTransform.maskRelativeX * maskWidth / 2) - textureSize / 2;
+    const textureY = maskCenterY + (textureTransform.maskRelativeY * maskHeight / 2) - textureSize / 2;
     
     return {
       x: textureX,
       y: textureY,
       width: textureSize,
-      height: textureSize
+      height: textureSize,
+      maskCenterX,  // 蒙版中心X坐标（用于旋转）
+      maskCenterY   // 蒙版中心Y坐标（用于旋转）
     };
   };
 
@@ -557,8 +606,9 @@ const UVEditorSection: React.FC = () => {
     
     // 应用旋转
     if (textureTransform.rotation !== 0) {
-      const centerX = rect.x + rect.width / 2;
-      const centerY = rect.y + rect.height / 2;
+      // 使用蒙版中心作为旋转中心
+      const centerX = rect.maskCenterX || rect.x + rect.width / 2;
+      const centerY = rect.maskCenterY || rect.y + rect.height / 2;
       ctx.translate(centerX, centerY);
       ctx.rotate((textureTransform.rotation * Math.PI) / 180);
       ctx.translate(-centerX, -centerY);
@@ -879,8 +929,8 @@ const UVEditorSection: React.FC = () => {
     }
   };
   
-  // 检测贴图是否在蒙版区域内
-  const isTextureWithinMaskBounds = (textureX: number, textureY: number, textureWidth: number, textureHeight: number): boolean => {
+  // 检测贴图是否在蒙版区域内（适配新的相对坐标系统）
+  const isTextureWithinMaskBounds = (maskRelativeX: number, maskRelativeY: number, scale: number): boolean => {
     if (regions.length === 0) {
       console.warn('没有蒙版区域，无法进行边界检测');
       return true; // 如果没有蒙版，允许移动（向前兼容）
@@ -891,11 +941,25 @@ const UVEditorSection: React.FC = () => {
       const maskBounds = region.uvMapping;
       if (!maskBounds) return false;
       
-      // 贴图的四个角点（UV坐标）
-      const textureLeft = textureX;
-      const textureRight = textureX + textureWidth;
-      const textureTop = textureY;
-      const textureBottom = textureY + textureHeight;
+      // 蒙版尺寸
+      const maskWidth = Math.abs(maskBounds.u2 - maskBounds.u1);
+      const maskHeight = Math.abs(maskBounds.v2 - maskBounds.v1);
+      
+      // 贴图在蒙版中的实际尺寸（相对于蒙版较小的一边）
+      const maskBaseSize = Math.min(maskWidth, maskHeight);
+      const textureSize = maskBaseSize * scale;
+      
+      // 将相对坐标转换为UV坐标中的偏移
+      // maskRelativeX 和 maskRelativeY 范围是 -1 到 1
+      // 0 表示蒙版中心
+      const textureCenterX = (maskBounds.u1 + maskBounds.u2) / 2 + (maskRelativeX * maskWidth / 2);
+      const textureCenterY = (maskBounds.v1 + maskBounds.v2) / 2 + (maskRelativeY * maskHeight / 2);
+      
+      // 贴图的UV边界
+      const textureLeft = textureCenterX - textureSize / 2;
+      const textureRight = textureCenterX + textureSize / 2;
+      const textureTop = textureCenterY - textureSize / 2;
+      const textureBottom = textureCenterY + textureSize / 2;
       
       // 蒙版边界
       const maskLeft = Math.min(maskBounds.u1, maskBounds.u2);
@@ -903,59 +967,45 @@ const UVEditorSection: React.FC = () => {
       const maskTop = Math.min(maskBounds.v1, maskBounds.v2);
       const maskBottom = Math.max(maskBounds.v1, maskBounds.v2);
       
-      // 检查贴图是否完全在蒙版内
-      return textureLeft >= maskLeft && 
-             textureRight <= maskRight && 
-             textureTop >= maskTop && 
-             textureBottom <= maskBottom;
+      // 检查贴图是否完全在蒙版内（预留1%的边距）
+      const margin = 0.01;
+      return textureLeft >= maskLeft + margin && 
+             textureRight <= maskRight - margin && 
+             textureTop >= maskTop + margin && 
+             textureBottom <= maskBottom - margin;
     });
   };
   
-  // 将贴图位置限制在蒙版边界内
-  const clampTextureToMaskBounds = (textureX: number, textureY: number, textureWidth: number, textureHeight: number): {x: number, y: number} => {
+  // 将贴图位置限制在蒙版边界内（适配相对坐标系统）
+  const clampTextureToMaskBounds = (maskRelativeX: number, maskRelativeY: number): {maskRelativeX: number, maskRelativeY: number} => {
     if (regions.length === 0) {
-      return { x: textureX, y: textureY };
+      return { maskRelativeX, maskRelativeY };
     }
     
-    // 找到最适合的蒙版区域（选择第一个，或者面积最大的）
-    let bestMask = regions[0];
-    if (regions.length > 1) {
-      bestMask = regions.reduce((prev, current) => {
-        const prevArea = Math.abs((prev.uvMapping?.u2 || 0) - (prev.uvMapping?.u1 || 0)) * 
-                        Math.abs((prev.uvMapping?.v2 || 0) - (prev.uvMapping?.v1 || 0));
-        const currentArea = Math.abs((current.uvMapping?.u2 || 0) - (current.uvMapping?.u1 || 0)) * 
-                           Math.abs((current.uvMapping?.v2 || 0) - (current.uvMapping?.v1 || 0));
-        return currentArea > prevArea ? current : prev;
-      });
-    }
+    // 在相对坐标系统中，边界就是 -1 到 1
+    const clampedX = Math.max(-1, Math.min(1, maskRelativeX));
+    const clampedY = Math.max(-1, Math.min(1, maskRelativeY));
     
-    const maskBounds = bestMask.uvMapping;
-    if (!maskBounds) {
-      return { x: textureX, y: textureY };
-    }
-    
-    const maskLeft = Math.min(maskBounds.u1, maskBounds.u2);
-    const maskRight = Math.max(maskBounds.u1, maskBounds.u2);
-    const maskTop = Math.min(maskBounds.v1, maskBounds.v2);
-    const maskBottom = Math.max(maskBounds.v1, maskBounds.v2);
-    
-    // 限制贴图位置
-    const clampedX = Math.max(maskLeft, Math.min(maskRight - textureWidth, textureX));
-    const clampedY = Math.max(maskTop, Math.min(maskBottom - textureHeight, textureY));
-    
-    return { x: clampedX, y: clampedY };
+    return { maskRelativeX: clampedX, maskRelativeY: clampedY };
   };
   
   // 开始蒙版绘制
   const startMaskDrawing = (x: number, y: number) => {
-    if (!currentTool) return;
+    if (!currentTool || !selectedMesh) return;
     
     // 转换为UV坐标
     const uvCoord = screenToUVCoordinates(x, y);
     setMaskStartPoint(uvCoord);
     setIsDrawingMask(true);
     
-    // 根据工具类型初始化蒙版形状
+    // 调用Redux开始创建蒙版
+    dispatch(startCreatingMask({
+      meshId: selectedMesh.id,
+      x: x, // 屏幕坐标
+      y: y  // 屏幕坐标
+    }));
+    
+    // 根据工具类型初始化蒙版形状（保持本地绘制状态）
     if (currentTool === 'freehand') {
       // 自由绘制：直接开始记录路径
       setCurrentMaskShape({
@@ -1014,64 +1064,56 @@ const UVEditorSection: React.FC = () => {
       const deltaY = y - dragStartRef.current.y;
       
       if (textureMode === 'move') {
-        // 移动贴图 - 使用批量更新，带边界检测
+        // 移动贴图 - 使用蒙版相对坐标系统
         setTextureTransform(prev => {
-          const newX = prev.x + deltaX;
-          const newY = prev.y + deltaY;
-          
-          // 如果有蒙版，检测边界约束
-          if (regions.length > 0) {
-            // 计算贴图在UV坐标系中的位置和大小
-            const canvas = canvasRef.current;
-            if (canvas) {
-              const rect = canvas.getBoundingClientRect();
-              const displayWidth = rect.width;
-              const displayHeight = rect.height;
-              const uvSize = Math.min(displayWidth, displayHeight) - 80;
-              const offsetX = (displayWidth - uvSize) / 2 + panOffset.x;
-              const offsetY = (displayHeight - uvSize) / 2 + panOffset.y;
-              const scale = zoom / 100;
-              const scaledSize = uvSize * scale;
-              
-              // 计算贴图在UV坐标中的实际位置和尺寸
-              const textureSize = scaledSize * 0.6 * prev.scale;  // 贴图的屏幕尺寸
-              const textureScreenX = offsetX + scaledSize / 2 - textureSize / 2 + newX;
-              const textureScreenY = offsetY + scaledSize / 2 - textureSize / 2 + newY;
-              
-              // 将屏幕坐标转换为UV坐标
-              const textureUVX = (textureScreenX - offsetX) / scaledSize;
-              const textureUVY = (textureScreenY - offsetY) / scaledSize;
-              const textureUVWidth = textureSize / scaledSize;
-              const textureUVHeight = textureSize / scaledSize;
-              
-              // 使用边界检测函数
-              const clampedUV = clampTextureToMaskBounds(textureUVX, textureUVY, textureUVWidth, textureUVHeight);
-              
-              // 将限制后的UV坐标转换回屏幕坐标
-              const clampedScreenX = clampedUV.x * scaledSize + offsetX;
-              const clampedScreenY = clampedUV.y * scaledSize + offsetY;
-              const clampedX = clampedScreenX - (offsetX + scaledSize / 2 - textureSize / 2);
-              const clampedY = clampedScreenY - (offsetY + scaledSize / 2 - textureSize / 2);
-              
-              console.log('🔒 贴图移动边界检测:', { 
-                original: {x: newX, y: newY}, 
-                clamped: {x: clampedX, y: clampedY},
-                uvBounds: clampedUV 
-              });
-              
-              return {
-                ...prev,
-                x: clampedX,
-                y: clampedY
-              };
-            }
+          if (regions.length === 0) {
+            // 没有蒙版时的传统模式（保持向后兼容）
+            return {
+              ...prev,
+              x: prev.x + deltaX,
+              y: prev.y + deltaY
+            };
           }
           
-          // 没有蒙版时的默认行为
+          // 获取蒙版区域的屏幕尺寸
+          const maskRegion = regions[0];
+          if (!maskRegion.uvMapping) return prev;
+          
+          const maskUV = maskRegion.uvMapping;
+          const maskTopLeft = uvToScreenCoordinates(
+            Math.min(maskUV.u1, maskUV.u2), 
+            Math.max(maskUV.v1, maskUV.v2)
+          );
+          const maskBottomRight = uvToScreenCoordinates(
+            Math.max(maskUV.u1, maskUV.u2), 
+            Math.min(maskUV.v1, maskUV.v2)
+          );
+          
+          const maskWidth = maskBottomRight.x - maskTopLeft.x;
+          const maskHeight = maskBottomRight.y - maskTopLeft.y;
+          
+          // 将屏幕像素变化转换为蒙版相对坐标变化 (-1 到 1)
+          const relativeDeltaX = (deltaX / maskWidth) * 2;  // 乘以2因为范围是-1到1
+          const relativeDeltaY = (deltaY / maskHeight) * 2;
+          
+          const newX = prev.maskRelativeX + relativeDeltaX;
+          const newY = prev.maskRelativeY + relativeDeltaY;
+          
+          // 限制在蒙版区域内（-1 到 1，中心为0）
+          const clampedX = Math.max(-1, Math.min(1, newX));
+          const clampedY = Math.max(-1, Math.min(1, newY));
+          
+          console.log('🔒 贴图移动 (蒙版相对坐标):', { 
+            original: {maskRelativeX: newX, maskRelativeY: newY}, 
+            clamped: {maskRelativeX: clampedX, maskRelativeY: clampedY},
+            maskSize: { width: maskWidth, height: maskHeight },
+            delta: { deltaX, deltaY, relativeDeltaX, relativeDeltaY }
+          });
+          
           return {
             ...prev,
-            x: newX,
-            y: newY
+            maskRelativeX: clampedX,
+            maskRelativeY: clampedY
           };
         });
         // 使用RAF节流重绘
@@ -1084,31 +1126,33 @@ const UVEditorSection: React.FC = () => {
           
           // 如果有蒙版，检测缩放后是否还在边界内
           if (regions.length > 0) {
-            const canvas = canvasRef.current;
-            if (canvas) {
-              const rect = canvas.getBoundingClientRect();
-              const displayWidth = rect.width;
-              const displayHeight = rect.height;
-              const uvSize = Math.min(displayWidth, displayHeight) - 80;
-              const offsetX = (displayWidth - uvSize) / 2 + panOffset.x;
-              const offsetY = (displayHeight - uvSize) / 2 + panOffset.y;
-              const scale = zoom / 100;
-              const scaledSize = uvSize * scale;
+            const maskRegion = regions[0];
+            if (maskRegion.uvMapping) {
+              // 获取蒙版边界
+              const maskUV = maskRegion.uvMapping;
+              const maskLeft = Math.min(maskUV.u1, maskUV.u2);
+              const maskRight = Math.max(maskUV.u1, maskUV.u2);
+              const maskTop = Math.min(maskUV.v1, maskUV.v2);
+              const maskBottom = Math.max(maskUV.v1, maskUV.v2);
+              const maskWidth = maskRight - maskLeft;
+              const maskHeight = maskBottom - maskTop;
               
-              // 计算新缩放后的贴图UV尺寸
-              const newTextureSize = scaledSize * 0.6 * newScale;
-              const textureScreenX = offsetX + scaledSize / 2 - newTextureSize / 2 + prev.x;
-              const textureScreenY = offsetY + scaledSize / 2 - newTextureSize / 2 + prev.y;
+              // 计算贴图在蒙版中的实际尺寸（相对于蒙版大小）
+              const textureSizeInMask = Math.min(maskWidth, maskHeight) * newScale;
               
-              const textureUVX = (textureScreenX - offsetX) / scaledSize;
-              const textureUVY = (textureScreenY - offsetY) / scaledSize;
-              const textureUVWidth = newTextureSize / scaledSize;
-              const textureUVHeight = newTextureSize / scaledSize;
+              // 检查缩放后的贴图是否会超出蒙版边界
+              // 由于贴图位置是基于蒙版中心的相对坐标，我们需要计算实际边界
+              const maxAllowedScale = Math.min(
+                maskWidth / (Math.min(maskWidth, maskHeight) * 2), // 宽度限制
+                maskHeight / (Math.min(maskWidth, maskHeight) * 2)  // 高度限制
+              );
               
-              // 检查是否在蒙版边界内
-              if (!isTextureWithinMaskBounds(textureUVX, textureUVY, textureUVWidth, textureUVHeight)) {
-                console.log('🔒 贴图缩放超出蒙版边界，限制缩放');
-                return prev; // 不允许缩放
+              if (newScale > maxAllowedScale) {
+                console.log('🔒 贴图缩放超出蒙版边界，限制缩放:', { 
+                  newScale, 
+                  maxAllowedScale: maxAllowedScale * 0.95 // 预留5%边距
+                });
+                return { ...prev, scale: Math.max(prev.scale, maxAllowedScale * 0.95) };
               }
               
               console.log('✅ 贴图缩放在蒙版边界内');
@@ -1122,9 +1166,28 @@ const UVEditorSection: React.FC = () => {
         });
         requestRedraw();
       } else if (textureMode === 'rotate') {
-        // 旋转贴图
-        const centerX = rect.x + rect.width / 2;
-        const centerY = rect.y + rect.height / 2;
+        // 旋转贴图 - 使用蒙版中心作为旋转中心
+        let centerX, centerY;
+        
+        if (regions.length > 0) {
+          // 有蒙版时，使用蒙版中心作为旋转中心
+          const maskRegion = regions[0];
+          if (maskRegion.uvMapping) {
+            const maskUV = maskRegion.uvMapping;
+            const maskCenterU = (maskUV.u1 + maskUV.u2) / 2;
+            const maskCenterV = (maskUV.v1 + maskUV.v2) / 2;
+            const centerScreen = uvToScreenCoordinates(maskCenterU, maskCenterV);
+            centerX = centerScreen.x;
+            centerY = centerScreen.y;
+          }
+        }
+        
+        // 如果没有蒙版，使用贴图中心
+        if (!centerX || !centerY) {
+          centerX = rect.x + rect.width / 2;
+          centerY = rect.y + rect.height / 2;
+        }
+        
         const angle1 = Math.atan2(dragStartRef.current.y - centerY, dragStartRef.current.x - centerX);
         const angle2 = Math.atan2(y - centerY, x - centerX);
         let rotationDiff = (angle2 - angle1) * 180 / Math.PI;
@@ -1203,11 +1266,53 @@ const UVEditorSection: React.FC = () => {
     }
     
     if (finalPathUV.length > 2) {
+      // 计算UV边界框
+      let uvMapping = { u1: 0, v1: 0, u2: 1, v2: 1 };
+      
+      if (currentMaskShape.type === 'freehand') {
+        // 自由绘制的边界框
+        const minU = Math.min(...finalPathUV.map(p => p.u));
+        const maxU = Math.max(...finalPathUV.map(p => p.u));
+        const minV = Math.min(...finalPathUV.map(p => p.v));
+        const maxV = Math.max(...finalPathUV.map(p => p.v));
+        uvMapping = { u1: minU, v1: minV, u2: maxU, v2: maxV };
+      } else if (currentMaskShape.type === 'rectangle' && currentMaskShape.startPoint && currentMaskShape.endPoint) {
+        // 矩形边界
+        const { startPoint, endPoint } = currentMaskShape;
+        uvMapping = {
+          u1: Math.min(startPoint.u, endPoint.u),
+          v1: Math.min(startPoint.v, endPoint.v),
+          u2: Math.max(startPoint.u, endPoint.u),
+          v2: Math.max(startPoint.v, endPoint.v)
+        };
+      } else if (currentMaskShape.type === 'circle' && currentMaskShape.startPoint && currentMaskShape.endPoint) {
+        // 圆形边界
+        const { startPoint, endPoint } = currentMaskShape;
+        const centerU = startPoint.u;
+        const centerV = startPoint.v;
+        const radiusU = Math.abs(endPoint.u - startPoint.u);
+        const radiusV = Math.abs(endPoint.v - startPoint.v);
+        const radius = Math.sqrt(radiusU * radiusU + radiusV * radiusV);
+        uvMapping = {
+          u1: centerU - radius,
+          v1: centerV - radius,
+          u2: centerU + radius,
+          v2: centerV + radius
+        };
+      }
+      
+      // 调用Redux完成蒙版创建
+      dispatch(finishCreatingMask({
+        uvMapping: uvMapping
+      }));
+      
+      // 保持本地状态（用于兼容性）
       setMaskPathUV(finalPathUV);
-      // 同时更新屏幕坐标路径（保持兼容性）
       const screenPath = finalPathUV.map(uvPoint => uvToScreenCoordinates(uvPoint.u, uvPoint.v));
       setMaskPath(screenPath);
-      message.success(`蒙版绘制完成！使用${currentMaskShape.type === 'rectangle' ? '矩形' : currentMaskShape.type === 'circle' ? '圆形' : '画笔'}工具`);
+      
+      message.success(`🎭 蒙版创建完成！使用${currentMaskShape.type === 'rectangle' ? '矩形' : currentMaskShape.type === 'circle' ? '圆形' : '画笔'}工具`);
+      console.log('✅ 蒙版已添加到Redux状态，现在可以上传贴图了！', { uvMapping, regions: regions.length + 1 });
     }
     
     // 重置绘制状态
@@ -1256,9 +1361,15 @@ const UVEditorSection: React.FC = () => {
       nodeId: selectedNode.id,
       meshId: selectedMesh?.id,
       primitiveIndex: selectedPrimitive,
-      // 传递贴图变换参数
+      // 传递贴图变换参数（使用新的相对坐标系统）
       transform: {
-        position: { x: textureTransform.x, y: textureTransform.y },
+        position: { 
+          maskRelativeX: textureTransform.maskRelativeX, 
+          maskRelativeY: textureTransform.maskRelativeY,
+          // 保留旧的x,y以兼容没有蒙版的情况
+          x: textureTransform.x,
+          y: textureTransform.y
+        },
         scale: textureTransform.scale,
         rotation: textureTransform.rotation
       },
@@ -1284,7 +1395,7 @@ const UVEditorSection: React.FC = () => {
     message.info('视图已重置');
   };
 
-  // 自动定位贴图到蒙版中心并缩放适配
+  // 自动定位贴图到蒙版中心并缩放适配（使用相对坐标系统）
   const autoPositionTextureToMask = (textureFile: any) => {
     if (regions.length === 0) {
       console.warn('没有蒙版区域，无法自动定位贴图');
@@ -1294,54 +1405,38 @@ const UVEditorSection: React.FC = () => {
     // 获取第一个蒙版作为参考（支持单蒙版模式）
     const maskRegion = regions[0];
     
-    // 获取canvas相关参数
-    const canvas = canvasRef.current;
-    if (!canvas) return;
+    if (!maskRegion.uvMapping) {
+      console.warn('蒙版区域没有UV映射信息');
+      return;
+    }
     
-    const rect = canvas.getBoundingClientRect();
-    const displayWidth = rect.width;
-    const displayHeight = rect.height;
-    const uvSize = Math.min(displayWidth, displayHeight) - 80;
-    const scale = zoom / 100;
-    const scaledSize = uvSize * scale;
-    const offsetX = (displayWidth - uvSize) / 2 + panOffset.x;
-    const offsetY = (displayHeight - uvSize) / 2 + panOffset.y;
-
-    // 将UV坐标转换为屏幕坐标
-    const maskCenterU = (maskRegion.uvMapping.u1 + maskRegion.uvMapping.u2) / 2;
-    const maskCenterV = (maskRegion.uvMapping.v1 + maskRegion.uvMapping.v2) / 2;
-    const maskWidthU = Math.abs(maskRegion.uvMapping.u2 - maskRegion.uvMapping.u1);
-    const maskHeightV = Math.abs(maskRegion.uvMapping.v2 - maskRegion.uvMapping.v1);
-    
-    // 计算蒙版在UV空间中的大小（取较小的一边作为参考）
-    const maskSizeU = Math.min(maskWidthU, maskHeightV);
+    // 获取蒙版UV边界
+    const maskUV = maskRegion.uvMapping;
+    const maskWidthU = Math.abs(maskUV.u2 - maskUV.u1);
+    const maskHeightV = Math.abs(maskUV.v2 - maskUV.v1);
     
     // 计算贴图应该的缩放比例，确保贴图稍微小于蒙版区域（90%）
-    const maxTextureScale = maskSizeU * 0.9; // 预留10%的边距
-    const targetScale = Math.min(maxTextureScale, 1.0); // 最大不超过原始大小
+    const maskSizeU = Math.min(maskWidthU, maskHeightV);
+    const targetScale = Math.min(maskSizeU * 0.9, 1.0); // 预留10%的边距，最大不超过原始大小
     
-    // 计算贴图应该的偏移量，让贴图中心对齐蒙版中心
-    // UV空间中心是(0.5, 0.5)，需要计算相对于中心的偏移
-    const centerOffsetU = maskCenterU - 0.5;
-    const centerOffsetV = maskCenterV - 0.5;
-    
-    // 转换为屏幕坐标偏移
-    const screenOffsetX = centerOffsetU * scaledSize;
-    const screenOffsetY = -centerOffsetV * scaledSize; // V坐标需要翻转
-    
-    // 设置贴图变换
+    // 在新的相对坐标系统中：
+    // - 中心位置是 (0, 0)
+    // - 所以直接设置为中心即可
     setTextureTransform({
-      x: screenOffsetX,
-      y: screenOffsetY,
+      maskRelativeX: 0,  // 蒙版中心
+      maskRelativeY: 0,  // 蒙版中心
       scale: targetScale,
       rotation: 0
     });
 
-    console.log('自动定位贴图:', {
-      maskCenter: { u: maskCenterU, v: maskCenterV },
-      maskSize: maskSizeU,
+    console.log('自动定位贴图（相对坐标系统）:', {
+      maskCenter: { 
+        u: (maskUV.u1 + maskUV.u2) / 2, 
+        v: (maskUV.v1 + maskUV.v2) / 2 
+      },
+      maskSize: { width: maskWidthU, height: maskHeightV },
       targetScale,
-      offset: { x: screenOffsetX, y: screenOffsetY }
+      relativePosition: { x: 0, y: 0 }
     });
 
     message.success(`艹！贴图已自动定位到蒙版中心，缩放比例: ${(targetScale * 100).toFixed(0)}%`);
@@ -1407,8 +1502,8 @@ const UVEditorSection: React.FC = () => {
             value={editMode}
             onChange={(value) => handleModeChange(value as 'texture' | 'mask')}
             options={[
-              { label: '🖼️ 贴图编辑', value: 'texture' },
-              { label: '🎭 蒙版编辑', value: 'mask' }
+              { label: '🎭 蒙版编辑', value: 'mask' },
+              { label: '🖼️ 贴图编辑', value: 'texture' }
             ]}
             style={{ background: '#3c3c3c' }}
           />
@@ -1476,7 +1571,7 @@ const UVEditorSection: React.FC = () => {
               title={`应用贴图到3D模型
 缩放: ${(textureTransform.scale * 100).toFixed(0)}%
 旋转: ${textureTransform.rotation.toFixed(0)}°
-位置: (${textureTransform.x.toFixed(0)}, ${textureTransform.y.toFixed(0)})`}
+${regions.length > 0 ? `相对位置: (${textureTransform.maskRelativeX.toFixed(2)}, ${textureTransform.maskRelativeY.toFixed(2)})` : `位置: (${textureTransform.x.toFixed(0)}, ${textureTransform.y.toFixed(0)})`}`}
             >
               应用贴图
               {regions.length > 0 || maskPath.length >= 3 ? ' 到蒙版区域' : ''}
@@ -1547,8 +1642,16 @@ const UVEditorSection: React.FC = () => {
             <Button
               size="small"
               onClick={() => {
-                setTextureTransform(prev => ({ ...prev, scale: 1, x: 0, y: 0, rotation: 0 }));
-                message.info('贴图已重置');
+                setTextureTransform(prev => ({ 
+                  ...prev, 
+                  scale: 1, 
+                  maskRelativeX: 0, 
+                  maskRelativeY: 0, 
+                  x: 0, 
+                  y: 0, 
+                  rotation: 0 
+                }));
+                message.info('贴图已重置到蒙版中心');
               }}
               title="重置贴图变换"
             >
