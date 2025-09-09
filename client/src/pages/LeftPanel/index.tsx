@@ -4,7 +4,6 @@ import TopNavigationBar from './components/TopNavigationBar';
 import FileUploadSection from './components/FileUploadSection';
 import ModelTreeSection from './components/ModelTreeSection';
 import UVEditorSection from './components/UVEditorSection';
-import MaskEditorSection from './components/MaskEditorSection';
 import './style.less';
 
 const { Header, Content } = Layout;
@@ -32,9 +31,6 @@ const LeftPanel: React.FC = () => {
           
           {/* UV贴图编辑器 */}
           <UVEditorSection />
-          
-          {/* 蒙版编辑工具 */}
-          <MaskEditorSection />
         </div>
       </Content>
     </Layout>

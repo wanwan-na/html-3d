@@ -67,7 +67,7 @@ interface UIState {
  * 初始状态
  */
 const initialState: UIState = {
-  leftPanelWidth: 350,
+  leftPanelWidth: 700,
   leftPanelCollapsed: false,
   activePanel: 'file',
   globalLoading: false,
@@ -110,7 +110,7 @@ const uiSlice = createSlice({
   reducers: {
     // 设置左侧面板宽度
     setLeftPanelWidth: (state, action: PayloadAction<number>) => {
-      state.leftPanelWidth = Math.max(280, Math.min(500, action.payload));
+      state.leftPanelWidth = Math.max(280, Math.min(800, action.payload));
     },
     
     // 切换左侧面板折叠状态

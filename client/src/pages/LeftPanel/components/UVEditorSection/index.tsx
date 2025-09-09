@@ -1,20 +1,24 @@
 import React, { useRef, useEffect, useState, useCallback } from 'react';
-import { Card, Button, Divider, Space, Slider, message, Typography, Select, Upload } from 'antd';
-import { ZoomInOutlined, ZoomOutOutlined, ReloadOutlined, EditOutlined, SaveOutlined, EyeOutlined, CloudUploadOutlined, DragOutlined, RotateLeftOutlined, FullscreenOutlined } from '@ant-design/icons';
+import { Card, Button, Divider, Space, Slider, message, Typography, Select, Upload, Segmented, Tag, List } from 'antd';
+import { ZoomInOutlined, ZoomOutOutlined, ReloadOutlined, EditOutlined, SaveOutlined, EyeOutlined, CloudUploadOutlined, DragOutlined, RotateLeftOutlined, FullscreenOutlined, BorderOutlined, RadiusSettingOutlined, PlusOutlined, DeleteOutlined, ClearOutlined } from '@ant-design/icons';
 import { useSelector, useDispatch } from 'react-redux';
 import { RootState } from '@store';
 import { applyTextureToMask, addUploadedTexture, selectTexture, setUploading, setUploadError } from '@store/slices/textureSlice';
+import { setCurrentTool, selectMask, deleteMask, clearAllMasks } from '@store/slices/maskSlice';
 
 const { Text } = Typography;
 const { Option } = Select;
 
 /**
  * UV编辑器组件 - 真实UV展开版本
- * 老王我重新设计的UV编辑器，显示真正的UV展开图
+ * 老王我重新设计的UV编辑器，显示真正的UV展开图，集成蒙版编辑功能
  */
 const UVEditorSection: React.FC = () => {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const dispatch = useDispatch();
+  
+  // 编辑模式状态
+  const [editMode, setEditMode] = useState<'texture' | 'mask'>('texture');
   
   // 状态管理
   const [zoom, setZoom] = useState(100);
@@ -117,6 +121,7 @@ const UVEditorSection: React.FC = () => {
   // Redux状态
   const { nodes, meshes, selectedNodeId } = useSelector((state: RootState) => state.model);
   const { uploadedTextures, activeTextureId, textureSettings, appliedTextures } = useSelector((state: RootState) => state.texture);
+  const { regions, activeRegionId, currentTool, isEditing } = useSelector((state: RootState) => state.mask);
 
   // 获取当前选中的节点和网格
   const selectedNode = nodes.find(n => n.id === selectedNodeId);
@@ -799,68 +804,150 @@ const UVEditorSection: React.FC = () => {
     drawUVEditor();
   }, [drawUVEditor]);
 
+  // 获取当前蒙版
+  const activeMask = regions.find(r => r.id === activeRegionId);
+  
+  // 蒙版工具配置
+  const maskTools = [
+    { key: 'rectangle', label: '矩形', icon: <BorderOutlined /> },
+    { key: 'circle', label: '圆形', icon: <RadiusSettingOutlined /> },
+    { key: 'freehand', label: '画笔', icon: <EditOutlined /> }
+  ];
+
   return (
     <Card 
-      title="🎨 真实UV展开编辑器" 
+      title="🎨 UV展开编辑器" 
       size="small"
       style={{ background: '#404040', borderColor: '#555555' }}
       headStyle={{ color: '#ffffff', borderBottom: '1px solid #555555' }}
       bodyStyle={{ padding: '12px' }}
     >
+      {/* 编辑模式切换 */}
+      <div style={{ marginBottom: '16px' }}>
+        <Text style={{ color: '#cccccc', fontSize: '14px', fontWeight: 'bold', marginBottom: '8px', display: 'block' }}>
+          编辑模式:
+        </Text>
+        <Segmented 
+          size="small"
+          value={editMode}
+          onChange={(value) => setEditMode(value as 'texture' | 'mask')}
+          options={[
+            { label: '🖼️ 贴图编辑', value: 'texture' },
+            { label: '🎭 蒙版编辑', value: 'mask' }
+          ]}
+          style={{ background: '#3c3c3c' }}
+        />
+      </div>
+
       {/* 控制面板 */}
       <div style={{ marginBottom: '12px' }}>
-        {/* 第一行：上传和基础操作 */}
-        <Space split={<Divider type="vertical" />} wrap style={{ marginBottom: '8px', width: '100%' }}>
-          <Upload {...uploadProps}>
+        {/* 根据编辑模式显示不同的控制按钮 */}
+        {editMode === 'texture' ? (
+          // 贴图编辑模式按钮
+          <Space split={<Divider type="vertical" />} wrap style={{ marginBottom: '8px', width: '100%' }}>
+            <Upload {...uploadProps}>
+              <Button
+                type="primary"
+                size="small"
+                icon={<CloudUploadOutlined />}
+              >
+                上传贴图
+              </Button>
+            </Upload>
+            
+            <Button
+              type={isDrawingMask ? 'primary' : 'default'}
+              size="small"
+              icon={<EditOutlined />}
+              onClick={() => setIsDrawingMask(!isDrawingMask)}
+              disabled={!selectedMesh || !currentPrimitive?.uvCoordinates}
+            >
+              {isDrawingMask ? '完成蒙版' : '绘制蒙版'}
+            </Button>
+            
+            <Button
+              type={showWireframe ? 'primary' : 'default'}
+              size="small"
+              icon={<EyeOutlined />}
+              onClick={() => setShowWireframe(!showWireframe)}
+            >
+              线框
+            </Button>
+            
+            <Button
+              size="small"
+              icon={<ReloadOutlined />}
+              onClick={resetView}
+            >
+              重置视图
+            </Button>
+            
             <Button
               type="primary"
               size="small"
-              icon={<CloudUploadOutlined />}
+              onClick={applyTexture}
+              disabled={!activeTexture || !selectedMesh || maskPath.length < 3}
             >
-              上传贴图
+              应用贴图
             </Button>
-          </Upload>
-          
-          <Button
-            type={isDrawingMask ? 'primary' : 'default'}
-            size="small"
-            icon={<EditOutlined />}
-            onClick={() => setIsDrawingMask(!isDrawingMask)}
-            disabled={!selectedMesh || !currentPrimitive?.uvCoordinates}
-          >
-            {isDrawingMask ? '完成蒙版' : '绘制蒙版'}
-          </Button>
-          
-          <Button
-            type={showWireframe ? 'primary' : 'default'}
-            size="small"
-            icon={<EyeOutlined />}
-            onClick={() => setShowWireframe(!showWireframe)}
-          >
-            线框
-          </Button>
-          
-          <Button
-            size="small"
-            icon={<ReloadOutlined />}
-            onClick={resetView}
-          >
-            重置
-          </Button>
-          
-          <Button
-            type="primary"
-            size="small"
-            onClick={applyTexture}
-            disabled={!activeTexture || !selectedMesh || maskPath.length < 3}
-          >
-            应用贴图
-          </Button>
-        </Space>
+          </Space>
+        ) : (
+          // 蒙版编辑模式按钮
+          <Space split={<Divider type="vertical" />} wrap style={{ marginBottom: '8px', width: '100%' }}>
+            {/* 蒙版工具选择 */}
+            <Text style={{ color: '#cccccc', fontSize: '12px' }}>工具:</Text>
+            {maskTools.map(tool => (
+              <Button
+                key={tool.key}
+                type={currentTool === tool.key ? 'primary' : 'default'}
+                size="small"
+                icon={tool.icon}
+                onClick={() => dispatch(setCurrentTool(tool.key as any))}
+                disabled={isEditing}
+                title={tool.label}
+              />
+            ))}
+            
+            <Button 
+              type="primary" 
+              size="small" 
+              icon={<PlusOutlined />}
+              disabled={isEditing}
+              title="新建蒙版"
+            >
+              新建
+            </Button>
+            
+            <Button 
+              danger 
+              size="small" 
+              icon={<DeleteOutlined />}
+              disabled={!activeMask || isEditing}
+              onClick={() => activeMask && dispatch(deleteMask(activeMask.id))}
+              title="删除当前蒙版"
+            />
+            
+            <Button 
+              size="small" 
+              icon={<ClearOutlined />}
+              disabled={regions.length === 0 || isEditing}
+              onClick={() => dispatch(clearAllMasks())}
+              title="清除所有蒙版"
+            />
+            
+            <Button
+              type={showWireframe ? 'primary' : 'default'}
+              size="small"
+              icon={<EyeOutlined />}
+              onClick={() => setShowWireframe(!showWireframe)}
+              title="显示线框"
+            />
+          </Space>
+        )}
         
-        {/* 第二行：贴图编辑图标按钮 */}
-        {activeTexture && textureImageRef && (
-          <Space style={{ width: '100%', justifyContent: 'center' }}>
+        {/* 第二行：贴图编辑专用按钮 */}
+        {editMode === 'texture' && activeTexture && textureImageRef && (
+          <Space style={{ width: '100%', justifyContent: 'center', marginTop: '8px' }}>
             <Button
               type={textureMode === 'move' ? 'primary' : 'default'}
               size="small"
@@ -890,9 +977,81 @@ const UVEditorSection: React.FC = () => {
               }}
               title="重置贴图变换"
             >
-              重置
+              重置贴图
             </Button>
           </Space>
+        )}
+        
+        {/* 蒙版编辑模式：显示当前蒙版信息和蒙版列表 */}
+        {editMode === 'mask' && (
+          <div style={{ marginTop: '8px' }}>
+            {/* 当前蒙版信息 */}
+            {activeMask && (
+              <div style={{ 
+                background: '#3c3c3c', 
+                padding: '8px', 
+                borderRadius: '4px',
+                marginBottom: '8px' 
+              }}>
+                <Text strong style={{ color: '#ffffff' }}>当前蒙版: {activeMask.name}</Text>
+                <br />
+                <Text style={{ color: '#cccccc', fontSize: '12px' }}>
+                  📍 位置: X:{activeMask.coordinates.x}, Y:{activeMask.coordinates.y}
+                </Text>
+                <br />
+                <Text style={{ color: '#cccccc', fontSize: '12px' }}>
+                  📏 大小: {activeMask.coordinates.width}×{activeMask.coordinates.height}
+                </Text>
+              </div>
+            )}
+            
+            {/* 蒙版列表 */}
+            {regions.length > 0 && (
+              <div>
+                <Text style={{ color: '#cccccc', fontSize: '12px', display: 'block', marginBottom: '8px' }}>
+                  蒙版列表 ({regions.length} 个):
+                </Text>
+                <List
+                  size="small"
+                  dataSource={regions.slice(0, 3)} 
+                  renderItem={(region) => (
+                    <List.Item 
+                      style={{ 
+                        padding: '4px 8px', 
+                        cursor: 'pointer',
+                        background: region.selected ? 'rgba(24, 144, 255, 0.2)' : 'transparent',
+                        borderRadius: '4px'
+                      }}
+                      onClick={() => dispatch(selectMask(region.id))}
+                    >
+                      <div style={{ display: 'flex', alignItems: 'center', gap: '8px', width: '100%' }}>
+                        <div 
+                          style={{
+                            width: '12px',
+                            height: '12px',
+                            backgroundColor: region.color,
+                            borderRadius: '2px',
+                            border: '1px solid #666666'
+                          }}
+                        />
+                        <Text style={{ color: '#ffffff', flex: 1, fontSize: '12px' }}>
+                          {region.name}
+                        </Text>
+                        <Tag size="small" color={region.visible ? 'green' : 'default'}>
+                          {region.visible ? '显示' : '隐藏'}
+                        </Tag>
+                      </div>
+                    </List.Item>
+                  )}
+                />
+                {regions.length > 3 && (
+                  <Text style={{ color: '#888888', fontSize: '11px', fontStyle: 'italic' }}>
+                    +{regions.length - 3} 个更多蒙版...
+                  </Text>
+                )}
+              </div>
+            )}
+          </div>
         )}
       </div>
 
