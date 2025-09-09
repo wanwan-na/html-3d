@@ -29,12 +29,12 @@ export default defineConfig({
     proxy: {
       // 代理API请求到后端服务
       '/api': {
-        target: 'http://localhost:3002',
+        target: 'http://localhost:3003',
         changeOrigin: true,
         secure: false
       },
       '/uploads': {
-        target: 'http://localhost:3002',
+        target: 'http://localhost:3003',
         changeOrigin: true,
         secure: false
       }
