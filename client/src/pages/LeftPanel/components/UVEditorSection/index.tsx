@@ -3,7 +3,7 @@ import { Card, Button, Divider, Space, Slider, message, Typography, Select, Uplo
 import { ZoomInOutlined, ZoomOutOutlined, ReloadOutlined, EditOutlined, SaveOutlined, EyeOutlined, CloudUploadOutlined, DragOutlined, RotateLeftOutlined, FullscreenOutlined, BorderOutlined, RadiusSettingOutlined, PlusOutlined, DeleteOutlined, ClearOutlined, SearchOutlined } from '@ant-design/icons';
 import { useSelector, useDispatch } from 'react-redux';
 import { RootState } from '@store';
-import { applyTextureToMask, addUploadedTexture, selectTexture, setUploading, setUploadError } from '@store/slices/textureSlice';
+import { applyTextureToMask, addUploadedTexture, selectTexture, setUploading, setUploadError, updateAppliedTexture } from '@store/slices/textureSlice';
 import { setCurrentTool, selectMask, deleteMask, clearAllMasks, startCreatingMask, finishCreatingMask, updateCreatingMask, cancelCreatingMask } from '@store/slices/maskSlice';
 
 const { Text } = Typography;
@@ -22,6 +22,9 @@ const UVEditorSection: React.FC = () => {
 
   // 预览模式状态
   const [isPreviewMode, setIsPreviewMode] = useState(false);
+  
+  // 实时预览状态
+  const [realtimePreview, setRealtimePreview] = useState(true);
 
   // 切换到蒙版编辑模式时自动清理之前的蒙版
   const handleModeChange = (mode: 'texture' | 'mask') => {
@@ -1456,6 +1459,53 @@ const UVEditorSection: React.FC = () => {
     return () => window.removeEventListener('resize', handleResize);
   }, [setupHighDPICanvas]);
 
+  // 实时预览：当贴图变换时更新3D模型
+  useEffect(() => {
+    if (realtimePreview && activeTexture && regions.length > 0) {
+      // 获取第一个应用的贴图或创建一个新的
+      const appliedTexture = appliedTextures.find(at => 
+        at.textureId === activeTexture.id && at.maskId === regions[0].id
+      );
+      
+      if (appliedTexture) {
+        // 更新现有的应用贴图
+        dispatch(updateAppliedTexture({
+          id: appliedTexture.id,
+          updates: {
+            position: {
+              x: textureTransform.x,
+              y: textureTransform.y,
+              maskRelativeX: textureTransform.maskRelativeX,
+              maskRelativeY: textureTransform.maskRelativeY
+            },
+            scale: textureTransform.scale,
+            rotation: textureTransform.rotation
+          }
+        }));
+      } else if (regions.length > 0) {
+        // 如果没有应用过，创建一个临时的应用贴图用于预览
+        dispatch(applyTextureToMask({
+          textureId: activeTexture.id,
+          maskId: regions[0].id,
+          nodeId: selectedNode?.id,
+          meshId: selectedMesh?.id,
+          primitiveIndex: selectedPrimitive,
+          transform: {
+            position: {
+              maskRelativeX: textureTransform.maskRelativeX,
+              maskRelativeY: textureTransform.maskRelativeY,
+              x: textureTransform.x,
+              y: textureTransform.y
+            },
+            scale: textureTransform.scale,
+            rotation: textureTransform.rotation
+          },
+          uvMapping: regions[0].uvMapping
+        }));
+      }
+    }
+  }, [textureTransform, realtimePreview, activeTexture, regions]);
+
   // 重新绘制 - 直接触发drawUVEditor，避免循环依赖
   useEffect(() => {
     drawUVEditor();
@@ -1532,6 +1582,30 @@ const UVEditorSection: React.FC = () => {
               💡 预览模式下：鼠标拖拽移动，使用下方进度条缩放
             </div>
           )}
+          
+          {/* 实时预览开关 */}
+          {editMode === 'texture' && (
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '8px 12px', background: '#3c3c3c', borderRadius: '6px', marginTop: '8px' }}>
+              <Space>
+                <EyeOutlined style={{ color: '#52c41a' }} />
+                <Text style={{ color: '#cccccc', fontSize: '13px' }}>
+                  实时预览
+                </Text>
+              </Space>
+              <Switch
+                size="small"
+                checked={realtimePreview}
+                onChange={(checked) => {
+                  setRealtimePreview(checked);
+                  if (checked) {
+                    message.info('实时预览已开启：拖拽贴图时3D模型会同步更新');
+                  } else {
+                    message.info('实时预览已关闭：需要点击"应用贴图"按钮才能更新3D模型');
+                  }
+                }}
+              />
+            </div>
+          )}
         </Space>
       </div>
 
@@ -1567,12 +1641,12 @@ const UVEditorSection: React.FC = () => {
               size="small"
               onClick={applyTexture}
               disabled={!activeTexture || !selectedMesh}
-              title={`应用贴图到3D模型
+              title={`${realtimePreview ? '确认' : '应用'}贴图到3D模型
 缩放: ${(textureTransform.scale * 100).toFixed(0)}%
 旋转: ${textureTransform.rotation.toFixed(0)}°
 ${regions.length > 0 ? `相对位置: (${textureTransform.maskRelativeX.toFixed(2)}, ${textureTransform.maskRelativeY.toFixed(2)})` : `位置: (${textureTransform.x.toFixed(0)}, ${textureTransform.y.toFixed(0)})`}`}
             >
-              应用贴图
+              {realtimePreview ? '确认应用' : '应用贴图'}
               {regions.length > 0 || maskPath.length >= 3 ? ' 到蒙版区域' : ''}
             </Button>
           </Space>
@@ -1884,7 +1958,8 @@ ${regions.length > 0 ? `相对位置: (${textureTransform.maskRelativeX.toFixed(
           • 🖱️ 点击图标按钮进入对应编辑模式<br/>
           • 🔄 旋转模式：拖拽蓝色中心点<br/>
           • 📏 缩放模式：拖拽黄色角点<br/>
-          • ✋ 移动模式：直接拖拽贴图
+          • ✋ 移动模式：直接拖拽贴图<br/>
+          • 👁️ 开启"实时预览"可即时查看3D效果
         </div>
       </div>
     </Card>

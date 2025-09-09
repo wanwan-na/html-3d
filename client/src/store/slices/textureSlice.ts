@@ -36,6 +36,8 @@ interface AppliedTexture {
   position: {
     x: number;
     y: number;
+    maskRelativeX?: number;  // 蒙版相对坐标X (-1到1)
+    maskRelativeY?: number;  // 蒙版相对坐标Y (-1到1)
   };
   scale: number;
   rotation: number;
@@ -173,7 +175,12 @@ const textureSlice = createSlice({
       meshId?: string;
       primitiveIndex?: number;
       transform?: {
-        position: { x: number; y: number };
+        position: { 
+          x: number; 
+          y: number;
+          maskRelativeX?: number;
+          maskRelativeY?: number;
+        };
         scale: number;
         rotation: number;
       };

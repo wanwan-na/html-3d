@@ -66,9 +66,59 @@ const Model: React.FC<ModelProps> = ({ url }) => {
                 texture.flipY = false; // GLB模型通常不需要翻转
                 
                 // 应用贴图变换
-                texture.repeat.set(appliedTexture.scale, appliedTexture.scale);
+                // 首先计算贴图在UV空间中的实际位置和大小
+                let uvOffsetX = 0;
+                let uvOffsetY = 0;
+                let uvScale = appliedTexture.scale;
+                
+                // 如果有UV映射信息（蒙版区域），计算正确的UV变换
+                if (appliedTexture.uvMapping) {
+                  const { u1, v1, u2, v2 } = appliedTexture.uvMapping;
+                  
+                  // 蒙版区域的中心点
+                  const maskCenterU = (u1 + u2) / 2;
+                  const maskCenterV = (v1 + v2) / 2;
+                  
+                  // 蒙版区域的尺寸
+                  const maskWidth = Math.abs(u2 - u1);
+                  const maskHeight = Math.abs(v2 - v1);
+                  
+                  // 检查是否使用了新的相对坐标系统
+                  if ('maskRelativeX' in appliedTexture.position) {
+                    // 新的相对坐标系统：将相对坐标转换为UV坐标
+                    const relativePos = appliedTexture.position as any;
+                    uvOffsetX = maskCenterU + (relativePos.maskRelativeX * maskWidth / 2);
+                    uvOffsetY = maskCenterV + (relativePos.maskRelativeY * maskHeight / 2);
+                  } else {
+                    // 旧的绝对坐标系统
+                    uvOffsetX = maskCenterU + appliedTexture.position.x * maskWidth;
+                    uvOffsetY = maskCenterV + appliedTexture.position.y * maskHeight;
+                  }
+                  
+                  // 根据蒙版区域调整缩放
+                  const maskMinSize = Math.min(maskWidth, maskHeight);
+                  uvScale = appliedTexture.scale * maskMinSize;
+                  
+                  console.log('🎨 贴图UV变换:', {
+                    maskCenter: { u: maskCenterU, v: maskCenterV },
+                    maskSize: { width: maskWidth, height: maskHeight },
+                    uvOffset: { x: uvOffsetX, y: uvOffsetY },
+                    uvScale,
+                    position: appliedTexture.position
+                  });
+                }
+                
+                // 设置贴图变换
+                // 注意：repeat值越小，贴图显示越大（repeat=2表示贴图重复2次）
+                texture.repeat.set(1/uvScale, 1/uvScale);
                 texture.rotation = (appliedTexture.rotation * Math.PI) / 180;
-                texture.center.set(0.5, 0.5);
+                
+                // 设置贴图中心点和偏移
+                texture.center.set(uvOffsetX, uvOffsetY);
+                texture.offset.set(
+                  uvOffsetX - (1/uvScale)/2, 
+                  uvOffsetY - (1/uvScale)/2
+                );
                 
                 // 克隆材质以避免影响原始材质
                 let material = child.material;
