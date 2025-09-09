@@ -1,0 +1,243 @@
+/* 
+ * 全局样式
+ * 老王我写的全局样式，简洁而专业
+ */
+
+@import './variables.less';
+
+/* 重置样式 */
+* {
+  margin: 0;
+  padding: 0;
+  box-sizing: border-box;
+}
+
+html, body {
+  height: 100%;
+  font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB',
+    'Microsoft YaHei', 'Helvetica Neue', Helvetica, Arial, sans-serif;
+  font-size: 14px;
+  line-height: 1.5;
+  color: @text-color;
+  background-color: @bg-color;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  overflow: hidden;
+}
+
+#root {
+  height: 100%;
+  width: 100%;
+}
+
+/* 应用布局 */
+.app-layout {
+  height: 100vh;
+  background: @bg-color;
+  
+  .app-content {
+    height: 100%;
+    padding: 0;
+    background: @bg-color;
+  }
+}
+
+/* 滚动条样式 */
+::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+
+::-webkit-scrollbar-track {
+  background: @panel-bg;
+  border-radius: 4px;
+}
+
+::-webkit-scrollbar-thumb {
+  background: @border-color;
+  border-radius: 4px;
+  
+  &:hover {
+    background: lighten(@border-color, 20%);
+  }
+}
+
+/* 选择文本样式 */
+::selection {
+  background: @primary-color;
+  color: #ffffff;
+}
+
+::-moz-selection {
+  background: @primary-color;
+  color: #ffffff;
+}
+
+/* 禁用文本选择的工具类 */
+.no-select {
+  user-select: none;
+  -webkit-user-select: none;
+  -moz-user-select: none;
+  -ms-user-select: none;
+}
+
+/* 工具类 */
+.text-center { text-align: center; }
+.text-left { text-align: left; }
+.text-right { text-align: right; }
+
+.flex { display: flex; }
+.flex-center { display: flex; align-items: center; justify-content: center; }
+.flex-column { flex-direction: column; }
+.flex-1 { flex: 1; }
+
+.full-width { width: 100%; }
+.full-height { height: 100%; }
+
+/* 间距工具类 */
+.m-0 { margin: 0; }
+.mt-8 { margin-top: 8px; }
+.mb-8 { margin-bottom: 8px; }
+.ml-8 { margin-left: 8px; }
+.mr-8 { margin-right: 8px; }
+.m-16 { margin: 16px; }
+.mt-16 { margin-top: 16px; }
+.mb-16 { margin-bottom: 16px; }
+
+.p-0 { padding: 0; }
+.p-8 { padding: 8px; }
+.p-16 { padding: 16px; }
+.pt-8 { padding-top: 8px; }
+.pb-8 { padding-bottom: 8px; }
+.pl-8 { padding-left: 8px; }
+.pr-8 { padding-right: 8px; }
+
+/* 动画工具类 */
+.fade-in {
+  animation: fadeIn 0.3s ease-out;
+}
+
+.slide-in-left {
+  animation: slideInLeft 0.3s ease-out;
+}
+
+.slide-in-right {
+  animation: slideInRight 0.3s ease-out;
+}
+
+/* 动画定义 */
+@keyframes fadeIn {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
+@keyframes slideInLeft {
+  from { 
+    opacity: 0; 
+    transform: translateX(-20px); 
+  }
+  to { 
+    opacity: 1; 
+    transform: translateX(0); 
+  }
+}
+
+@keyframes slideInRight {
+  from { 
+    opacity: 0; 
+    transform: translateX(20px); 
+  }
+  to { 
+    opacity: 1; 
+    transform: translateX(0); 
+  }
+}
+
+@keyframes pulse {
+  0%, 100% { opacity: 0.6; }
+  50% { opacity: 1; }
+}
+
+/* 覆盖Ant Design默认样式 */
+.ant-layout {
+  background: @bg-color !important;
+}
+
+.ant-layout-content {
+  background: @bg-color !important;
+}
+
+.ant-menu {
+  background: transparent !important;
+  border: none !important;
+}
+
+.ant-button {
+  border-radius: @border-radius;
+  
+  &.ant-btn-primary {
+    box-shadow: 0 2px 8px rgba(24, 144, 255, 0.3);
+    
+    &:hover {
+      box-shadow: 0 4px 12px rgba(24, 144, 255, 0.4);
+    }
+  }
+}
+
+.ant-input {
+  border-radius: @border-radius;
+  background: @panel-bg;
+  border-color: @border-color;
+  color: @text-color;
+  
+  &:hover, &:focus {
+    border-color: @primary-color;
+  }
+  
+  &::placeholder {
+    color: @text-color-secondary;
+  }
+}
+
+.ant-upload {
+  &.ant-upload-drag {
+    background: @panel-bg !important;
+    border: 2px dashed @border-color !important;
+    border-radius: @border-radius;
+    
+    &:hover {
+      border-color: @primary-color !important;
+    }
+    
+    .ant-upload-drag-container {
+      .ant-upload-text {
+        color: @text-color;
+      }
+      
+      .ant-upload-hint {
+        color: @text-color-secondary;
+      }
+    }
+  }
+}
+
+/* 响应式设计 */
+@media (max-width: 768px) {
+  html, body {
+    font-size: 12px;
+  }
+  
+  .app-layout {
+    .app-content {
+      padding: 0;
+    }
+  }
+}
+
+/* 打印样式 */
+@media print {
+  body {
+    background: white !important;
+    color: black !important;
+  }
+}

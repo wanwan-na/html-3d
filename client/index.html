@@ -1,0 +1,78 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>3D贴图编辑器 - 老王暴躁技术流</title>
+    <meta name="description" content="基于React和Three.js的专业3D模型贴图编辑工具" />
+    <meta name="keywords" content="3D编辑器,贴图编辑,GLB,Three.js,React" />
+    <meta name="author" content="老王暴躁技术流" />
+    
+    <style>
+      /* 加载时的样式，避免白屏 */
+      #root {
+        display: flex;
+        justify-content: center;
+        align-items: center;
+        height: 100vh;
+        background: #2b2b2b;
+        color: #ffffff;
+        font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+      }
+      
+      .loading {
+        text-align: center;
+        animation: pulse 2s infinite;
+      }
+      
+      @keyframes pulse {
+        0%, 100% { opacity: 0.6; }
+        50% { opacity: 1; }
+      }
+      
+      /* 滚动条样式 */
+      ::-webkit-scrollbar {
+        width: 8px;
+        height: 8px;
+      }
+      
+      ::-webkit-scrollbar-track {
+        background: #3c3c3c;
+        border-radius: 4px;
+      }
+      
+      ::-webkit-scrollbar-thumb {
+        background: #666666;
+        border-radius: 4px;
+      }
+      
+      ::-webkit-scrollbar-thumb:hover {
+        background: #888888;
+      }
+    </style>
+  </head>
+  <body>
+    <div id="root">
+      <div class="loading">
+        <h2>🎨 3D贴图编辑器</h2>
+        <p>老王我正在加载应用...</p>
+        <div style="margin-top: 20px;">
+          <div style="width: 200px; height: 4px; background: #404040; border-radius: 2px; overflow: hidden;">
+            <div style="width: 0%; height: 100%; background: #1890ff; animation: loading 2s ease-in-out infinite;"></div>
+          </div>
+        </div>
+      </div>
+    </div>
+    
+    <style>
+      @keyframes loading {
+        0% { width: 0%; }
+        50% { width: 70%; }
+        100% { width: 100%; }
+      }
+    </style>
+    
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>

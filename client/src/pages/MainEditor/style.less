@@ -1,0 +1,83 @@
+@import '@styles/variables.less';
+
+.main-editor {
+  height: 100vh;
+  width: 100vw;
+  background: @bg-color;
+  overflow: hidden;
+
+  .editor-layout {
+    height: 100%;
+    background: @bg-color;
+
+    .left-sider {
+      height: 100vh;
+      overflow: hidden;
+      box-shadow: 2px 0 8px rgba(0, 0, 0, 0.2);
+      z-index: 10;
+      position: relative;
+
+      // 调整侧边栏边框
+      &::after {
+        content: '';
+        position: absolute;
+        top: 0;
+        right: 0;
+        width: 1px;
+        height: 100%;
+        background: @border-color;
+      }
+    }
+
+    .main-content {
+      height: 100vh;
+      padding: 0;
+      background: @scene-bg;
+      position: relative;
+      overflow: hidden;
+    }
+  }
+
+  // 全局加载遮罩样式覆盖
+  :global(.ant-spin-container) {
+    height: 100%;
+
+    .ant-spin {
+      max-height: none;
+
+      .ant-spin-dot {
+        .ant-spin-dot-item {
+          background-color: @primary-color;
+        }
+      }
+
+      .ant-spin-text {
+        color: @text-color;
+        margin-top: @spacing-lg;
+        font-size: @font-size-md;
+      }
+    }
+  }
+}
+
+// 响应式适配
+@media (max-width: @screen-md) {
+  .main-editor {
+    .editor-layout {
+      .left-sider {
+        position: absolute;
+        z-index: 1000;
+        height: 100vh;
+        
+        &.ant-layout-sider-collapsed {
+          transform: translateX(-100%);
+          transition: transform 0.3s ease;
+        }
+      }
+
+      .main-content {
+        margin-left: 0;
+      }
+    }
+  }
+}

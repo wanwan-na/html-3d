@@ -1,0 +1,48 @@
+@import '@styles/variables.less';
+
+.left-panel {
+  height: 100%;
+  background: @panel-bg;
+
+  .panel-header {
+    height: @layout-header-height;
+    padding: 0 @spacing-lg;
+    background: @bg-color;
+    border-bottom: 1px solid @border-color;
+    display: flex;
+    align-items: center;
+  }
+
+  .panel-content {
+    height: calc(100% - @layout-header-height);
+    padding: 0;
+    background: @panel-bg;
+    overflow-y: auto;
+    overflow-x: hidden;
+
+    .panel-sections {
+      display: flex;
+      flex-direction: column;
+      gap: @spacing-md;
+      padding: @spacing-lg;
+    }
+  }
+
+  // 滚动条样式
+  ::-webkit-scrollbar {
+    width: 6px;
+  }
+
+  ::-webkit-scrollbar-track {
+    background: transparent;
+  }
+
+  ::-webkit-scrollbar-thumb {
+    background: @border-color;
+    border-radius: 3px;
+
+    &:hover {
+      background: lighten(@border-color, 20%);
+    }
+  }
+}
