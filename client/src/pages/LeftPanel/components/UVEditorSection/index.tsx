@@ -116,7 +116,7 @@ const UVEditorSection: React.FC = () => {
     ctx.fillText('(1,1)', offsetX + uvSize - 20, offsetY + 15);
   };
 
-  // 绘制选中节点的UV映射
+  // 绘制选中节点的UV映射（使用真实UV数据）
   const drawSelectedNodeUV = (ctx: CanvasRenderingContext2D, width: number, height: number) => {
     const selectedNode = nodes.find(n => n.id === selectedNodeId);
     if (!selectedNode || !selectedNode.mesh) return;
@@ -125,46 +125,94 @@ const UVEditorSection: React.FC = () => {
     if (!mesh) return;
 
     ctx.strokeStyle = '#1890ff';
-    ctx.lineWidth = 2;
+    ctx.lineWidth = 1.5;
     
     const uvSize = Math.min(width, height) - 40;
     const offsetX = (width - uvSize) / 2;
     const offsetY = (height - uvSize) / 2;
     
-    // 绘制模拟的UV三角形（实际应该从GLB数据中获取UV坐标）
+    // 绘制真实的UV三角形数据
     mesh.primitives.forEach((primitive, index) => {
-      if (primitive.attributes.includes('TEXCOORD_0')) {
-        // 模拟UV坐标数据
-        const uvTriangles = generateMockUVTriangles(primitive.vertexCount);
+      if (primitive.uvCoordinates && primitive.indices && primitive.attributes.includes('TEXCOORD_0')) {
+        const { uvCoordinates, indices } = primitive;
         
-        uvTriangles.forEach(triangle => {
-          ctx.beginPath();
-          triangle.forEach((uv, i) => {
-            const x = offsetX + uv.u * uvSize;
-            const y = offsetY + (1 - uv.v) * uvSize; // 翻转V坐标
-            
-            if (i === 0) {
-              ctx.moveTo(x, y);
-            } else {
-              ctx.lineTo(x, y);
-            }
-          });
-          ctx.closePath();
-          ctx.stroke();
+        console.log(`绘制网格UV数据: ${uvCoordinates.length} 个UV点, ${indices.length} 个索引`);
+        
+        // 绘制三角形
+        for (let i = 0; i < indices.length; i += 3) {
+          const i0 = indices[i];
+          const i1 = indices[i + 1];
+          const i2 = indices[i + 2];
           
-          // 填充半透明色彩
-          ctx.fillStyle = `hsla(${200 + index * 30}, 60%, 50%, 0.1)`;
-          ctx.fill();
-        });
+          if (i0 < uvCoordinates.length && i1 < uvCoordinates.length && i2 < uvCoordinates.length) {
+            const uv0 = uvCoordinates[i0];
+            const uv1 = uvCoordinates[i1];
+            const uv2 = uvCoordinates[i2];
+            
+            // 转换UV坐标到画布坐标
+            const x0 = offsetX + uv0.u * uvSize;
+            const y0 = offsetY + (1 - uv0.v) * uvSize; // 翻转V坐标
+            const x1 = offsetX + uv1.u * uvSize;
+            const y1 = offsetY + (1 - uv1.v) * uvSize;
+            const x2 = offsetX + uv2.u * uvSize;
+            const y2 = offsetY + (1 - uv2.v) * uvSize;
+            
+            // 绘制三角形边线
+            ctx.beginPath();
+            ctx.moveTo(x0, y0);
+            ctx.lineTo(x1, y1);
+            ctx.lineTo(x2, y2);
+            ctx.closePath();
+            ctx.stroke();
+            
+            // 填充半透明色彩
+            ctx.fillStyle = `hsla(${200 + index * 30}, 60%, 50%, 0.08)`;
+            ctx.fill();
+          }
+        }
+        
+        // 绘制UV边界轮廓（连接外边缘的线）
+        ctx.strokeStyle = '#52c41a';
+        ctx.lineWidth = 2;
+        drawUVOutline(ctx, uvCoordinates, indices, offsetX, offsetY, uvSize);
       }
     });
   };
 
-  // 绘制所有UV映射概览
+  // 绘制UV轮廓
+  const drawUVOutline = (
+    ctx: CanvasRenderingContext2D, 
+    uvCoordinates: {u: number, v: number}[], 
+    indices: number[], 
+    offsetX: number, 
+    offsetY: number, 
+    uvSize: number
+  ) => {
+    // 找到UV边界边缘（简化版本 - 绘制包围框）
+    let minU = 1, maxU = 0, minV = 1, maxV = 0;
+    
+    uvCoordinates.forEach(uv => {
+      minU = Math.min(minU, uv.u);
+      maxU = Math.max(maxU, uv.u);
+      minV = Math.min(minV, uv.v);
+      maxV = Math.max(maxV, uv.v);
+    });
+    
+    // 绘制UV包围框
+    const x1 = offsetX + minU * uvSize;
+    const y1 = offsetY + (1 - maxV) * uvSize;
+    const x2 = offsetX + maxU * uvSize;
+    const y2 = offsetY + (1 - minV) * uvSize;
+    
+    ctx.beginPath();
+    ctx.rect(x1, y1, x2 - x1, y2 - y1);
+    ctx.stroke();
+  };
+
+  // 绘制所有UV映射概览（使用真实数据）
   const drawAllUVMappings = (ctx: CanvasRenderingContext2D, width: number, height: number) => {
     ctx.strokeStyle = '#666666';
-    ctx.lineWidth = 1;
-    ctx.fillStyle = '#333333';
+    ctx.lineWidth = 0.5;
     
     const uvSize = Math.min(width, height) - 40;
     const offsetX = (width - uvSize) / 2;
@@ -173,27 +221,40 @@ const UVEditorSection: React.FC = () => {
     // 绘制所有网格的UV映射概览
     meshes.forEach((mesh, meshIndex) => {
       mesh.primitives.forEach((primitive, primIndex) => {
-        if (primitive.attributes.includes('TEXCOORD_0')) {
-          const uvTriangles = generateMockUVTriangles(Math.min(primitive.vertexCount, 50)); // 限制数量
+        if (primitive.uvCoordinates && primitive.indices && primitive.attributes.includes('TEXCOORD_0')) {
+          const { uvCoordinates, indices } = primitive;
           
-          uvTriangles.forEach(triangle => {
-            ctx.beginPath();
-            triangle.forEach((uv, i) => {
-              const x = offsetX + uv.u * uvSize;
-              const y = offsetY + (1 - uv.v) * uvSize;
-              
-              if (i === 0) {
-                ctx.moveTo(x, y);
-              } else {
-                ctx.lineTo(x, y);
-              }
-            });
-            ctx.closePath();
-            ctx.stroke();
+          // 只绘制部分三角形以提高性能
+          const maxTriangles = Math.min(Math.floor(indices.length / 3), 200);
+          
+          for (let i = 0; i < maxTriangles * 3; i += 3) {
+            const i0 = indices[i];
+            const i1 = indices[i + 1];
+            const i2 = indices[i + 2];
             
-            ctx.fillStyle = `hsla(${meshIndex * 60 + primIndex * 20}, 40%, 40%, 0.05)`;
-            ctx.fill();
-          });
+            if (i0 < uvCoordinates.length && i1 < uvCoordinates.length && i2 < uvCoordinates.length) {
+              const uv0 = uvCoordinates[i0];
+              const uv1 = uvCoordinates[i1];
+              const uv2 = uvCoordinates[i2];
+              
+              const x0 = offsetX + uv0.u * uvSize;
+              const y0 = offsetY + (1 - uv0.v) * uvSize;
+              const x1 = offsetX + uv1.u * uvSize;
+              const y1 = offsetY + (1 - uv1.v) * uvSize;
+              const x2 = offsetX + uv2.u * uvSize;
+              const y2 = offsetY + (1 - uv2.v) * uvSize;
+              
+              ctx.beginPath();
+              ctx.moveTo(x0, y0);
+              ctx.lineTo(x1, y1);
+              ctx.lineTo(x2, y2);
+              ctx.closePath();
+              ctx.stroke();
+              
+              ctx.fillStyle = `hsla(${meshIndex * 60 + primIndex * 20}, 40%, 40%, 0.03)`;
+              ctx.fill();
+            }
+          }
         }
       });
     });
@@ -328,23 +389,6 @@ const UVEditorSection: React.FC = () => {
     });
   };
 
-  // 生成模拟UV三角形数据
-  const generateMockUVTriangles = (vertexCount: number): {u: number, v: number}[][] => {
-    const triangles: {u: number, v: number}[][] = [];
-    const triangleCount = Math.floor(vertexCount / 3);
-    
-    for (let i = 0; i < Math.min(triangleCount, 20); i++) {
-      // 生成随机UV坐标（实际应该从GLB文件解析）
-      const triangle = [
-        { u: Math.random() * 0.8 + 0.1, v: Math.random() * 0.8 + 0.1 },
-        { u: Math.random() * 0.8 + 0.1, v: Math.random() * 0.8 + 0.1 },
-        { u: Math.random() * 0.8 + 0.1, v: Math.random() * 0.8 + 0.1 }
-      ];
-      triangles.push(triangle);
-    }
-    
-    return triangles;
-  };
 
   // 处理鼠标事件
   const handleMouseDown = (e: React.MouseEvent<HTMLCanvasElement>) => {

@@ -110,6 +110,42 @@ export const parseGLBFile = async (filePath) => {
         const material = primitive.getMaterial();
         const indices = primitive.getIndices();
         const position = primitive.getAttribute('POSITION');
+        const normal = primitive.getAttribute('NORMAL');
+        const texcoord = primitive.getAttribute('TEXCOORD_0');
+        
+        // 提取实际的UV坐标数据
+        let uvCoordinates = null;
+        if (texcoord) {
+          const uvArray = texcoord.getArray();
+          uvCoordinates = [];
+          for (let i = 0; i < uvArray.length; i += 2) {
+            uvCoordinates.push({
+              u: uvArray[i],
+              v: uvArray[i + 1]
+            });
+          }
+          console.log(`网格 ${index} 图元 ${primIndex}: 提取了 ${uvCoordinates.length} 个UV坐标`);
+        }
+        
+        // 提取顶点位置数据
+        let positions = null;
+        if (position) {
+          const posArray = position.getArray();
+          positions = [];
+          for (let i = 0; i < posArray.length; i += 3) {
+            positions.push({
+              x: posArray[i],
+              y: posArray[i + 1],
+              z: posArray[i + 2]
+            });
+          }
+        }
+        
+        // 提取索引数据
+        let indexArray = null;
+        if (indices) {
+          indexArray = Array.from(indices.getArray());
+        }
         
         return {
           id: `primitive_${primIndex}`,
@@ -117,7 +153,11 @@ export const parseGLBFile = async (filePath) => {
           material: material ? `material_${materials.indexOf(material)}` : null,
           attributes: ['POSITION', 'NORMAL', 'TEXCOORD_0'].filter(attr => primitive.getAttribute(attr)),
           vertexCount: position ? position.getCount() : 0,
-          indexCount: indices ? indices.getCount() : 0
+          indexCount: indices ? indices.getCount() : 0,
+          // 新增：实际的几何数据
+          uvCoordinates: uvCoordinates, // UV坐标数组
+          positions: positions, // 顶点位置数组
+          indices: indexArray // 索引数组
         };
       });
 
