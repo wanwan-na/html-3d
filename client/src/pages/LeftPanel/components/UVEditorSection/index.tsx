@@ -879,6 +879,73 @@ const UVEditorSection: React.FC = () => {
     }
   };
   
+  // 检测贴图是否在蒙版区域内
+  const isTextureWithinMaskBounds = (textureX: number, textureY: number, textureWidth: number, textureHeight: number): boolean => {
+    if (regions.length === 0) {
+      console.warn('没有蒙版区域，无法进行边界检测');
+      return true; // 如果没有蒙版，允许移动（向前兼容）
+    }
+    
+    // 检查贴图是否完全在至少一个蒙版区域内
+    return regions.some(region => {
+      const maskBounds = region.uvMapping;
+      if (!maskBounds) return false;
+      
+      // 贴图的四个角点（UV坐标）
+      const textureLeft = textureX;
+      const textureRight = textureX + textureWidth;
+      const textureTop = textureY;
+      const textureBottom = textureY + textureHeight;
+      
+      // 蒙版边界
+      const maskLeft = Math.min(maskBounds.u1, maskBounds.u2);
+      const maskRight = Math.max(maskBounds.u1, maskBounds.u2);
+      const maskTop = Math.min(maskBounds.v1, maskBounds.v2);
+      const maskBottom = Math.max(maskBounds.v1, maskBounds.v2);
+      
+      // 检查贴图是否完全在蒙版内
+      return textureLeft >= maskLeft && 
+             textureRight <= maskRight && 
+             textureTop >= maskTop && 
+             textureBottom <= maskBottom;
+    });
+  };
+  
+  // 将贴图位置限制在蒙版边界内
+  const clampTextureToMaskBounds = (textureX: number, textureY: number, textureWidth: number, textureHeight: number): {x: number, y: number} => {
+    if (regions.length === 0) {
+      return { x: textureX, y: textureY };
+    }
+    
+    // 找到最适合的蒙版区域（选择第一个，或者面积最大的）
+    let bestMask = regions[0];
+    if (regions.length > 1) {
+      bestMask = regions.reduce((prev, current) => {
+        const prevArea = Math.abs((prev.uvMapping?.u2 || 0) - (prev.uvMapping?.u1 || 0)) * 
+                        Math.abs((prev.uvMapping?.v2 || 0) - (prev.uvMapping?.v1 || 0));
+        const currentArea = Math.abs((current.uvMapping?.u2 || 0) - (current.uvMapping?.u1 || 0)) * 
+                           Math.abs((current.uvMapping?.v2 || 0) - (current.uvMapping?.v1 || 0));
+        return currentArea > prevArea ? current : prev;
+      });
+    }
+    
+    const maskBounds = bestMask.uvMapping;
+    if (!maskBounds) {
+      return { x: textureX, y: textureY };
+    }
+    
+    const maskLeft = Math.min(maskBounds.u1, maskBounds.u2);
+    const maskRight = Math.max(maskBounds.u1, maskBounds.u2);
+    const maskTop = Math.min(maskBounds.v1, maskBounds.v2);
+    const maskBottom = Math.max(maskBounds.v1, maskBounds.v2);
+    
+    // 限制贴图位置
+    const clampedX = Math.max(maskLeft, Math.min(maskRight - textureWidth, textureX));
+    const clampedY = Math.max(maskTop, Math.min(maskBottom - textureHeight, textureY));
+    
+    return { x: clampedX, y: clampedY };
+  };
+  
   // 开始蒙版绘制
   const startMaskDrawing = (x: number, y: number) => {
     if (!currentTool) return;
@@ -947,21 +1014,112 @@ const UVEditorSection: React.FC = () => {
       const deltaY = y - dragStartRef.current.y;
       
       if (textureMode === 'move') {
-        // 移动贴图 - 使用批量更新
-        setTextureTransform(prev => ({
-          ...prev,
-          x: prev.x + deltaX,
-          y: prev.y + deltaY
-        }));
+        // 移动贴图 - 使用批量更新，带边界检测
+        setTextureTransform(prev => {
+          const newX = prev.x + deltaX;
+          const newY = prev.y + deltaY;
+          
+          // 如果有蒙版，检测边界约束
+          if (regions.length > 0) {
+            // 计算贴图在UV坐标系中的位置和大小
+            const canvas = canvasRef.current;
+            if (canvas) {
+              const rect = canvas.getBoundingClientRect();
+              const displayWidth = rect.width;
+              const displayHeight = rect.height;
+              const uvSize = Math.min(displayWidth, displayHeight) - 80;
+              const offsetX = (displayWidth - uvSize) / 2 + panOffset.x;
+              const offsetY = (displayHeight - uvSize) / 2 + panOffset.y;
+              const scale = zoom / 100;
+              const scaledSize = uvSize * scale;
+              
+              // 计算贴图在UV坐标中的实际位置和尺寸
+              const textureSize = scaledSize * 0.6 * prev.scale;  // 贴图的屏幕尺寸
+              const textureScreenX = offsetX + scaledSize / 2 - textureSize / 2 + newX;
+              const textureScreenY = offsetY + scaledSize / 2 - textureSize / 2 + newY;
+              
+              // 将屏幕坐标转换为UV坐标
+              const textureUVX = (textureScreenX - offsetX) / scaledSize;
+              const textureUVY = (textureScreenY - offsetY) / scaledSize;
+              const textureUVWidth = textureSize / scaledSize;
+              const textureUVHeight = textureSize / scaledSize;
+              
+              // 使用边界检测函数
+              const clampedUV = clampTextureToMaskBounds(textureUVX, textureUVY, textureUVWidth, textureUVHeight);
+              
+              // 将限制后的UV坐标转换回屏幕坐标
+              const clampedScreenX = clampedUV.x * scaledSize + offsetX;
+              const clampedScreenY = clampedUV.y * scaledSize + offsetY;
+              const clampedX = clampedScreenX - (offsetX + scaledSize / 2 - textureSize / 2);
+              const clampedY = clampedScreenY - (offsetY + scaledSize / 2 - textureSize / 2);
+              
+              console.log('🔒 贴图移动边界检测:', { 
+                original: {x: newX, y: newY}, 
+                clamped: {x: clampedX, y: clampedY},
+                uvBounds: clampedUV 
+              });
+              
+              return {
+                ...prev,
+                x: clampedX,
+                y: clampedY
+              };
+            }
+          }
+          
+          // 没有蒙版时的默认行为
+          return {
+            ...prev,
+            x: newX,
+            y: newY
+          };
+        });
         // 使用RAF节流重绘
         requestRedraw();
       } else if (textureMode === 'resize') {
-        // 缩放贴图
+        // 缩放贴图 - 带边界检测
         const scaleChange = deltaX * 0.01;
-        setTextureTransform(prev => ({
-          ...prev,
-          scale: Math.max(0.1, Math.min(3, prev.scale + scaleChange))
-        }));
+        setTextureTransform(prev => {
+          const newScale = Math.max(0.1, Math.min(3, prev.scale + scaleChange));
+          
+          // 如果有蒙版，检测缩放后是否还在边界内
+          if (regions.length > 0) {
+            const canvas = canvasRef.current;
+            if (canvas) {
+              const rect = canvas.getBoundingClientRect();
+              const displayWidth = rect.width;
+              const displayHeight = rect.height;
+              const uvSize = Math.min(displayWidth, displayHeight) - 80;
+              const offsetX = (displayWidth - uvSize) / 2 + panOffset.x;
+              const offsetY = (displayHeight - uvSize) / 2 + panOffset.y;
+              const scale = zoom / 100;
+              const scaledSize = uvSize * scale;
+              
+              // 计算新缩放后的贴图UV尺寸
+              const newTextureSize = scaledSize * 0.6 * newScale;
+              const textureScreenX = offsetX + scaledSize / 2 - newTextureSize / 2 + prev.x;
+              const textureScreenY = offsetY + scaledSize / 2 - newTextureSize / 2 + prev.y;
+              
+              const textureUVX = (textureScreenX - offsetX) / scaledSize;
+              const textureUVY = (textureScreenY - offsetY) / scaledSize;
+              const textureUVWidth = newTextureSize / scaledSize;
+              const textureUVHeight = newTextureSize / scaledSize;
+              
+              // 检查是否在蒙版边界内
+              if (!isTextureWithinMaskBounds(textureUVX, textureUVY, textureUVWidth, textureUVHeight)) {
+                console.log('🔒 贴图缩放超出蒙版边界，限制缩放');
+                return prev; // 不允许缩放
+              }
+              
+              console.log('✅ 贴图缩放在蒙版边界内');
+            }
+          }
+          
+          return {
+            ...prev,
+            scale: newScale
+          };
+        });
         requestRedraw();
       } else if (textureMode === 'rotate') {
         // 旋转贴图
@@ -1061,21 +1219,61 @@ const UVEditorSection: React.FC = () => {
 
   // 应用贴图
   const applyTexture = () => {
-    if (!activeTexture || !selectedNode || maskPath.length < 3) {
-      message.error('请先选择贴图、选择节点并绘制蒙版区域');
+    if (!activeTexture || !selectedNode) {
+      message.error('请先选择贴图和节点');
+      return;
+    }
+
+    // 如果没有蒙版区域，使用整个UV空间
+    let maskRegion;
+    if (regions.length > 0) {
+      // 使用第一个蒙版区域
+      maskRegion = regions[0];
+    } else if (maskPath.length >= 3) {
+      // 使用临时绘制的蒙版
+      const centerX = maskPath.reduce((sum, p) => sum + p.x, 0) / maskPath.length;
+      const centerY = maskPath.reduce((sum, p) => sum + p.y, 0) / maskPath.length;
+      
+      // 转换为UV坐标
+      const centerUV = screenToUVCoordinates(centerX, centerY);
+      maskRegion = {
+        id: `temp_${Date.now()}`,
+        uvMapping: {
+          u1: centerUV.u - 0.1,
+          v1: centerUV.v - 0.1,
+          u2: centerUV.u + 0.1,
+          v2: centerUV.v + 0.1
+        }
+      };
+    } else {
+      message.error('请先绘制蒙版区域或创建蒙版');
       return;
     }
     
-    const centerX = maskPath.reduce((sum, p) => sum + p.x, 0) / maskPath.length;
-    const centerY = maskPath.reduce((sum, p) => sum + p.y, 0) / maskPath.length;
-    
     dispatch(applyTextureToMask({
       textureId: activeTexture.id,
-      maskId: `mask_${Date.now()}`,
-      position: { x: centerX, y: centerY }
+      maskId: maskRegion.id,
+      nodeId: selectedNode.id,
+      meshId: selectedMesh?.id,
+      primitiveIndex: selectedPrimitive,
+      // 传递贴图变换参数
+      transform: {
+        position: { x: textureTransform.x, y: textureTransform.y },
+        scale: textureTransform.scale,
+        rotation: textureTransform.rotation
+      },
+      // 传递蒙版UV映射信息
+      uvMapping: maskRegion.uvMapping
     }));
     
-    message.success('贴图已应用到UV区域！');
+    console.log('🎨 应用贴图参数:', {
+      textureId: activeTexture.id,
+      transform: textureTransform,
+      uvMapping: maskRegion.uvMapping,
+      nodeId: selectedNode.id
+    });
+    
+    message.success('贴图已应用到3D模型！');
     setMaskPath([]);
   };
 
@@ -1249,13 +1447,16 @@ const UVEditorSection: React.FC = () => {
         {editMode === 'texture' ? (
           // 贴图编辑模式按钮
           <Space split={<Divider type="vertical" />} wrap style={{ marginBottom: '8px', width: '100%' }}>
-            <Upload {...uploadProps}>
+            <Upload {...uploadProps} disabled={regions.length === 0}>
               <Button
                 type="primary"
                 size="small"
                 icon={<CloudUploadOutlined />}
+                disabled={regions.length === 0}
+                title={regions.length === 0 ? "请先创建蒙版区域才能上传贴图" : "上传贴图文件"}
               >
                 上传贴图
+                {regions.length === 0 && <span style={{ marginLeft: '4px', color: '#ff4d4f' }}>(需要蒙版)</span>}
               </Button>
             </Upload>
             
@@ -1271,9 +1472,14 @@ const UVEditorSection: React.FC = () => {
               type="primary"
               size="small"
               onClick={applyTexture}
-              disabled={!activeTexture || !selectedMesh || maskPath.length < 3}
+              disabled={!activeTexture || !selectedMesh}
+              title={`应用贴图到3D模型
+缩放: ${(textureTransform.scale * 100).toFixed(0)}%
+旋转: ${textureTransform.rotation.toFixed(0)}°
+位置: (${textureTransform.x.toFixed(0)}, ${textureTransform.y.toFixed(0)})`}
             >
               应用贴图
+              {regions.length > 0 || maskPath.length >= 3 ? ' 到蒙版区域' : ''}
             </Button>
           </Space>
         ) : (

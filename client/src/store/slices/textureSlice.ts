@@ -30,6 +30,9 @@ interface AppliedTexture {
   id: string;
   textureId: string;
   maskId: string;
+  nodeId?: string;
+  meshId?: string;
+  primitiveIndex?: number;
   position: {
     x: number;
     y: number;
@@ -38,6 +41,13 @@ interface AppliedTexture {
   rotation: number;
   opacity: number;
   blendMode: 'normal' | 'multiply' | 'overlay' | 'screen';
+  // UV映射信息
+  uvMapping?: {
+    u1: number;
+    v1: number;
+    u2: number;
+    v2: number;
+  };
   appliedAt: string;
 }
 
@@ -159,9 +169,32 @@ const textureSlice = createSlice({
     applyTextureToMask: (state, action: PayloadAction<{
       textureId: string;
       maskId: string;
-      position?: { x: number; y: number };
+      nodeId?: string;
+      meshId?: string;
+      primitiveIndex?: number;
+      transform?: {
+        position: { x: number; y: number };
+        scale: number;
+        rotation: number;
+      };
+      uvMapping?: {
+        u1: number;
+        v1: number;
+        u2: number;
+        v2: number;
+      };
+      position?: { x: number; y: number }; // 兼容旧API
     }>) => {
-      const { textureId, maskId, position = { x: 0, y: 0 } } = action.payload;
+      const { 
+        textureId, 
+        maskId, 
+        nodeId,
+        meshId,
+        primitiveIndex,
+        transform,
+        uvMapping,
+        position = { x: 0, y: 0 } 
+      } = action.payload;
       
       // 检查是否已经有这个组合
       const existingIndex = state.appliedTextures.findIndex(
@@ -172,11 +205,16 @@ const textureSlice = createSlice({
         id: `applied_${textureId}_${maskId}_${Date.now()}`,
         textureId,
         maskId,
-        position,
-        scale: state.textureSettings.scale,
-        rotation: state.textureSettings.rotation,
+        nodeId,
+        meshId,
+        primitiveIndex,
+        // 优先使用transform参数，如果没有则使用旧的position和全局设置
+        position: transform?.position || position,
+        scale: transform?.scale || state.textureSettings.scale,
+        rotation: transform?.rotation || state.textureSettings.rotation,
         opacity: state.textureSettings.opacity,
         blendMode: state.textureSettings.blendMode,
+        uvMapping,
         appliedAt: new Date().toISOString()
       };
       
