@@ -3,6 +3,7 @@ import { Layout } from 'antd';
 import TopNavigationBar from './components/TopNavigationBar';
 import FileUploadSection from './components/FileUploadSection';
 import ModelTreeSection from './components/ModelTreeSection';
+import UVEditorSection from './components/UVEditorSection';
 import MaskEditorSection from './components/MaskEditorSection';
 import TextureManagerSection from './components/TextureManagerSection';
 import './style.less';
@@ -29,6 +30,9 @@ const LeftPanel: React.FC = () => {
           
           {/* 模型层级树 */}
           <ModelTreeSection />
+          
+          {/* UV贴图编辑器 */}
+          <UVEditorSection />
           
           {/* 蒙版编辑工具 */}
           <MaskEditorSection />
