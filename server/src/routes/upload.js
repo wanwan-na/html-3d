@@ -67,6 +67,7 @@ router.post('/texture', uploadTexture, async (req, res) => {
   try {
     if (!req.file) {
       return res.status(400).json({
+        success: false,
         error: '没有文件',
         message: '你没选择贴图文件就想上传？'
       });
@@ -79,8 +80,9 @@ router.post('/texture', uploadTexture, async (req, res) => {
     const imageInfo = await processImageFile(file.path);
 
     res.json({
+      success: true,
       message: '贴图文件上传成功！',
-      file: {
+      data: {
         id: file.filename.split('.')[0],
         originalName: file.originalname,
         filename: file.filename,
@@ -103,6 +105,7 @@ router.post('/texture', uploadTexture, async (req, res) => {
   } catch (error) {
     console.error('艹！贴图文件处理失败:', error);
     res.status(500).json({
+      success: false,
       error: '贴图文件处理失败',
       message: '老王我处理贴图文件时出错了: ' + error.message
     });

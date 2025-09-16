@@ -8,6 +8,7 @@ import fs from 'fs-extra';
 import uploadRoutes from './src/routes/upload.js';
 import apiRoutes from './src/routes/api.js';
 import filesRoutes from './src/routes/files.js';
+import blenderRoutes from './src/routes/blender.js';
 
 // 导入中间件
 import errorHandler from './src/middleware/errorHandler.js';
@@ -16,7 +17,7 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
 const app = express();
-const PORT = process.env.PORT || 3007;
+const PORT = process.env.PORT || 8081;
 
 // 艹！确保上传目录存在
 const uploadsDir = path.join(__dirname, 'uploads');
@@ -40,6 +41,7 @@ app.use('/uploads', express.static(path.join(__dirname, 'uploads')));
 app.use('/api/upload', uploadRoutes);
 app.use('/api', apiRoutes);
 app.use('/api/files', filesRoutes);
+app.use('/api/blender', blenderRoutes);
 
 // 健康检查
 app.get('/health', (req, res) => {

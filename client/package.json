@@ -38,7 +38,13 @@
     "typescript": "^5.2.2",
     "vite": "^4.5.0"
   },
-  "keywords": ["react", "three.js", "3d", "texture", "editor"],
+  "keywords": [
+    "react",
+    "three.js",
+    "3d",
+    "texture",
+    "editor"
+  ],
   "author": "老王暴躁技术流",
   "license": "MIT",
   "engines": {

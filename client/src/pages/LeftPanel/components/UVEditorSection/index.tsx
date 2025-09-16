@@ -46,8 +46,8 @@ const UVEditorSection: React.FC = () => {
   const [dragStart, setDragStart] = useState<{x: number, y: number} | null>(null);
   // 使用ref优化拖拽性能
   const dragStartRef = useRef<{x: number, y: number} | null>(null);
-  const [showWireframe, setShowWireframe] = useState(true);
-  const [selectedPrimitive, setSelectedPrimitive] = useState<number>(0);
+  const [showWireframe, setShowWireframe] = useState(false); // 默认不显示线框
+  const [selectedPrimitive, setSelectedPrimitive] = useState<number>(-1); // -1 表示显示所有图元
 
   // 性能优化：使用RAF节流重绘
   const animationFrameRef = useRef<number | null>(null);
@@ -112,9 +112,38 @@ const UVEditorSection: React.FC = () => {
       } else if (status === 'done') {
         message.destroy(); // 清除loading消息
 
-        if (response && response.file && response.imageInfo) {
-          // 解析后端返回的贴图数据并更新Redux状态
-          const { file: fileInfo, imageInfo } = response;
+        console.log('后端返回的完整响应数据:', response);
+
+        // 兼容两种数据格式：新格式(response.success + response.data)和旧格式(response.file + response.imageInfo)
+        if ((response && response.success && response.data) || (response && response.file && response.imageInfo)) {
+          let fileInfo, imageInfo;
+
+          if (response.success && response.data) {
+            // 新格式：{success: true, data: {...}}
+            const data = response.data;
+            fileInfo = {
+              id: data.id || Date.now().toString(),
+              filename: data.filename,
+              originalName: data.originalName || data.filename,
+              size: data.size,
+              formattedSize: data.formattedSize || `${(data.size / 1024).toFixed(1)} KB`,
+              mimetype: data.mimetype || 'image/jpeg',
+              uploadTime: data.uploadTime || new Date().toISOString(),
+              url: data.url,
+              thumbnailUrl: data.thumbnailUrl || data.url
+            };
+            imageInfo = {
+              width: data.width || 512,
+              height: data.height || 512,
+              format: data.format || 'jpeg',
+              hasAlpha: data.hasAlpha || false,
+              channels: data.channels || 3
+            };
+          } else {
+            // 旧格式：{file: {...}, imageInfo: {...}}
+            fileInfo = response.file;
+            imageInfo = response.imageInfo;
+          }
 
           const textureFile = {
             id: fileInfo.id,
@@ -148,8 +177,10 @@ const UVEditorSection: React.FC = () => {
 
           console.log('贴图解析数据:', { fileInfo, imageInfo });
         } else {
+          console.error('数据格式验证失败，响应数据:', response);
+          console.error('预期格式: {success: true, data: {...}} 或 {file: {...}, imageInfo: {...}}');
           dispatch(setUploadError('上传成功但解析数据格式错误'));
-          message.error('艹！上传成功但数据格式有问题');
+          message.error('艹！上传成功但数据格式有问题艹！');
         }
       } else if (status === 'error') {
         message.destroy(); // 清除loading消息
@@ -175,7 +206,7 @@ const UVEditorSection: React.FC = () => {
   const activeTexture = uploadedTextures.find(t => t.id === activeTextureId);
 
   // 获取当前选中的图元
-  const currentPrimitive = selectedMesh?.primitives?.[selectedPrimitive];
+  const currentPrimitive = selectedPrimitive >= 0 ? selectedMesh?.primitives?.[selectedPrimitive] : null;
 
   // 加载贴图图片
   useEffect(() => {
@@ -269,29 +300,13 @@ const UVEditorSection: React.FC = () => {
     if (!activeTexture || !textureImageRef) return null;
 
     const rect = getTextureRect(offsetX, offsetY, size);
-    const handleSize = 12;
-
-    // 中心旋转控制点
-    const centerX = rect.x + rect.width / 2;
-    const centerY = rect.y + rect.height / 2;
-    const distance = Math.sqrt(Math.pow(mouseX - centerX, 2) + Math.pow(mouseY - centerY, 2));
-    if (distance <= handleSize) {
+    
+    // 旋转箭头控制点 - 在贴图右上角外侧
+    const arrowX = rect.x + rect.width + 20;
+    const arrowY = rect.y - 10;
+    const arrowDistance = Math.sqrt(Math.pow(mouseX - arrowX, 2) + Math.pow(mouseY - arrowY, 2));
+    if (arrowDistance <= 12) {
       return 'rotate';
-    }
-
-    // 四个角的控制点
-    const handles = [
-      { type: 'resize', x: rect.x + rect.width, y: rect.y + rect.height }, // 右下角
-      { type: 'resize', x: rect.x, y: rect.y }, // 左上角
-      { type: 'resize', x: rect.x + rect.width, y: rect.y }, // 右上角
-      { type: 'resize', x: rect.x, y: rect.y + rect.height }, // 左下角
-    ];
-
-    for (const handle of handles) {
-      const handleDistance = Math.sqrt(Math.pow(mouseX - handle.x, 2) + Math.pow(mouseY - handle.y, 2));
-      if (handleDistance <= handleSize) {
-        return handle.type;
-      }
     }
 
     return null;
@@ -356,17 +371,32 @@ const UVEditorSection: React.FC = () => {
     // 绘制UV边界框和网格
     drawUVFrame(ctx, offsetX, offsetY, scaledSize);
 
-    if (!selectedMesh || !currentPrimitive) {
-      console.log('ℹ️ 没有选中的mesh或primitive，显示帮助文本');
+    if (!selectedMesh) {
+      console.log('ℹ️ 没有选中的mesh，显示帮助文本');
       drawHelpText(ctx, displayWidth, displayHeight);
       return;
     }
 
-    console.log('🎯 开始绘制UV展开图', {
-      meshName: selectedMesh.name,
-      uvCoordinatesLength: currentPrimitive.uvCoordinates?.length,
-      indicesLength: currentPrimitive.indices?.length
-    });
+    // 如果选择了特定图元但该图元不存在，显示帮助文本
+    if (selectedPrimitive >= 0 && !currentPrimitive) {
+      console.log('ℹ️ 选中的primitive不存在，显示帮助文本');
+      drawHelpText(ctx, displayWidth, displayHeight);
+      return;
+    }
+
+    if (selectedPrimitive === -1) {
+      console.log('🎯 开始绘制所有图元的UV展开图', {
+        meshName: selectedMesh.name,
+        primitiveCount: selectedMesh.primitives?.length || 0
+      });
+    } else {
+      console.log('🎯 开始绘制单个图元UV展开图', {
+        meshName: selectedMesh.name,
+        primitiveIndex: selectedPrimitive,
+        uvCoordinatesLength: currentPrimitive?.uvCoordinates?.length,
+        indicesLength: currentPrimitive?.indices?.length
+      });
+    }
 
     // 绘制真实UV展开图
     drawRealUVLayout(ctx, offsetX, offsetY, scaledSize);
@@ -418,67 +448,63 @@ const UVEditorSection: React.FC = () => {
     ctx.fillRect(0, 0, width, height);
   };
 
-  // 绘制UV框架
+  // 绘制UV框架（简化版 - 只显示表面UV）
   const drawUVFrame = (ctx: CanvasRenderingContext2D, offsetX: number, offsetY: number, size: number) => {
-    // 绘制主UV边界
-    ctx.strokeStyle = '#444444';
-    ctx.lineWidth = 2;
+    // 只绘制一个非常淡的边界框作为参考
+    ctx.strokeStyle = 'rgba(68, 68, 68, 0.3)';
+    ctx.lineWidth = 1;
     ctx.strokeRect(offsetX, offsetY, size, size);
-
-    // 绘制网格
-    if (showWireframe) {
-      const gridSize = size / 10;
-      ctx.strokeStyle = '#333333';
-      ctx.lineWidth = 1;
-      ctx.setLineDash([2, 2]);
-
-      for (let i = 1; i < 10; i++) {
-        // 垂直线
-        ctx.beginPath();
-        ctx.moveTo(offsetX + i * gridSize, offsetY);
-        ctx.lineTo(offsetX + i * gridSize, offsetY + size);
-        ctx.stroke();
-
-        // 水平线
-        ctx.beginPath();
-        ctx.moveTo(offsetX, offsetY + i * gridSize);
-        ctx.lineTo(offsetX + size, offsetY + i * gridSize);
-        ctx.stroke();
-      }
-      ctx.setLineDash([]);
-    }
-
-    // 绘制UV坐标标识
-    ctx.fillStyle = '#888888';
-    ctx.font = '12px monospace';
-    ctx.fillText('(0,0)', offsetX - 30, offsetY + size + 20);
-    ctx.fillText('(1,0)', offsetX + size - 20, offsetY + size + 20);
-    ctx.fillText('(0,1)', offsetX - 30, offsetY - 5);
-    ctx.fillText('(1,1)', offsetX + size - 20, offsetY - 5);
-
-    // 轴标识
-    ctx.fillStyle = '#1890ff';
-    ctx.font = 'bold 14px sans-serif';
-    ctx.fillText('U →', offsetX + size / 2 - 15, offsetY + size + 35);
-    ctx.fillText('V ↑', offsetX - 45, offsetY + size / 2);
   };
 
-  // 绘制真实UV展开图
+  // 绘制真实UV展开图 - 根据选择显示图元
   const drawRealUVLayout = (ctx: CanvasRenderingContext2D, offsetX: number, offsetY: number, size: number) => {
-    if (!currentPrimitive || !currentPrimitive.uvCoordinates || !currentPrimitive.indices) {
+    if (!selectedMesh || !selectedMesh.primitives || selectedMesh.primitives.length === 0) {
       return;
     }
 
-    const { uvCoordinates, indices } = currentPrimitive;
+    if (selectedPrimitive === -1) {
+      // 显示所有图元
+      console.log(`绘制完整UV展开图: 共 ${selectedMesh.primitives.length} 个图元`);
+      
+      // 绘制所有图元的UV展开图
+      selectedMesh.primitives.forEach((primitive, primitiveIndex) => {
+        drawSinglePrimitive(ctx, primitive, primitiveIndex, offsetX, offsetY, size);
+      });
+    } else {
+      // 显示单个图元
+      const primitive = selectedMesh.primitives[selectedPrimitive];
+      if (primitive) {
+        console.log(`绘制单个图元 ${selectedPrimitive}`);
+        drawSinglePrimitive(ctx, primitive, selectedPrimitive, offsetX, offsetY, size);
+      }
+    }
+  };
 
-    console.log(`绘制UV展开图: ${uvCoordinates.length} 个UV点, ${indices.length} 个索引`);
+  // 绘制单个图元的UV展开图（只显示外部表面）
+  const drawSinglePrimitive = (
+    ctx: CanvasRenderingContext2D, 
+    primitive: any, 
+    primitiveIndex: number,
+    offsetX: number, 
+    offsetY: number, 
+    size: number
+  ) => {
+    if (!primitive.uvCoordinates || !primitive.indices) {
+      console.log(`图元 ${primitiveIndex} 没有UV坐标数据，跳过`);
+      return;
+    }
 
-    // 设置渲染样式
+    const { uvCoordinates, indices, positions, normals } = primitive;
+    console.log(`绘制图元 ${primitiveIndex}: ${uvCoordinates.length} 个UV点, ${indices.length} 个索引`);
+
+    // 使用统一的表面颜色，更清晰地显示UV展开
     ctx.save();
 
-    // 绘制UV三角形
+    // 绘制UV三角形表面 - 只绘制朝外的面
     const triangleCount = Math.floor(indices.length / 3);
-    const maxTriangles = Math.min(triangleCount, 1000); // 性能限制
+    const maxTriangles = Math.min(triangleCount, 2000);
+
+    let renderedTriangles = 0;
 
     for (let i = 0; i < maxTriangles; i++) {
       const i0 = indices[i * 3];
@@ -486,58 +512,65 @@ const UVEditorSection: React.FC = () => {
       const i2 = indices[i * 3 + 2];
 
       if (i0 < uvCoordinates.length && i1 < uvCoordinates.length && i2 < uvCoordinates.length) {
-        const uv0 = uvCoordinates[i0];
-        const uv1 = uvCoordinates[i1];
-        const uv2 = uvCoordinates[i2];
+        
+        // 显示完整UV展开 - 移除背面剔除以显示所有6个面
+        // 对于立方体等几何体，用户需要看到完整的UV展开图
+        const shouldShowTriangle = true;
 
-        // 转换UV坐标到画布坐标
-        const x0 = offsetX + uv0.u * size;
-        const y0 = offsetY + (1 - uv0.v) * size; // 翻转V坐标
-        const x1 = offsetX + uv1.u * size;
-        const y1 = offsetY + (1 - uv1.v) * size;
-        const x2 = offsetX + uv2.u * size;
-        const y2 = offsetY + (1 - uv2.v) * size;
+        // 绘制所有三角形面
+        if (shouldShowTriangle) {
+          const uv0 = uvCoordinates[i0];
+          const uv1 = uvCoordinates[i1];
+          const uv2 = uvCoordinates[i2];
 
-        // 绘制填充三角形
-        ctx.beginPath();
-        ctx.moveTo(x0, y0);
-        ctx.lineTo(x1, y1);
-        ctx.lineTo(x2, y2);
-        ctx.closePath();
+          // 转换UV坐标到画布坐标
+          const x0 = offsetX + uv0.u * size;
+          const y0 = offsetY + (1 - uv0.v) * size;
+          const x1 = offsetX + uv1.u * size;
+          const y1 = offsetY + (1 - uv1.v) * size;
+          const x2 = offsetX + uv2.u * size;
+          const y2 = offsetY + (1 - uv2.v) * size;
 
-        // 渐变填充
-        const centerX = (x0 + x1 + x2) / 3;
-        const centerY = (y0 + y1 + y2) / 3;
-        const gradient = ctx.createRadialGradient(centerX, centerY, 0, centerX, centerY, 20);
-        gradient.addColorStop(0, `hsla(${200 + (i % 10) * 20}, 60%, 50%, 0.4)`);
-        gradient.addColorStop(1, `hsla(${200 + (i % 10) * 20}, 60%, 30%, 0.2)`);
+          // 绘制填充三角形
+          ctx.beginPath();
+          ctx.moveTo(x0, y0);
+          ctx.lineTo(x1, y1);
+          ctx.lineTo(x2, y2);
+          ctx.closePath();
 
-        ctx.fillStyle = gradient;
-        ctx.fill();
+          // 使用统一的表面颜色
+          ctx.fillStyle = 'rgba(100, 150, 255, 0.3)';
+          ctx.fill();
 
-        // 绘制边线
-        if (showWireframe) {
-          ctx.strokeStyle = `hsla(${200 + (i % 10) * 20}, 80%, 70%, 0.8)`;
-          ctx.lineWidth = 0.5;
+          // 绘制边线
+          ctx.strokeStyle = 'rgba(100, 150, 255, 0.8)';
+          ctx.lineWidth = 0.8;
           ctx.stroke();
+
+          renderedTriangles++;
         }
       }
     }
 
-    // 绘制UV边界轮廓
-    drawUVBoundary(ctx, uvCoordinates, indices, offsetX, offsetY, size);
+    console.log(`图元 ${primitiveIndex}: 渲染了 ${renderedTriangles} 个外表面三角形`);
+
+    // 只对渲染的外表面绘制边界
+    if (renderedTriangles > 0) {
+      drawUVBoundaryForOuterSurface(ctx, uvCoordinates, indices, positions, offsetX, offsetY, size);
+    }
 
     ctx.restore();
   };
 
-  // 绘制UV边界
+  // 绘制UV边界（简化版 - 突出UV岛屿轮廓）
   const drawUVBoundary = (
     ctx: CanvasRenderingContext2D,
     uvCoordinates: {u: number, v: number}[],
     indices: number[],
     offsetX: number,
     offsetY: number,
-    size: number
+    size: number,
+    hue: number = 200
   ) => {
     // 找到边界边缘
     const edgeCount = new Map<string, number>();
@@ -557,7 +590,7 @@ const UVEditorSection: React.FC = () => {
         ];
 
         edges.forEach(edge => {
-          const edgeKey = `${Math.min(edge.p1.u, edge.p2.u).toFixed(6)},${Math.min(edge.p1.v, edge.p2.v).toFixed(6)}-${Math.max(edge.p1.u, edge.p2.u).toFixed(6)},${Math.max(edge.p1.v, edge.p2.v).toFixed(6)}`;
+          const edgeKey = `${Math.min(edge.p1.u || 0, edge.p2.u || 0).toFixed(6)},${Math.min(edge.p1.v || 0, edge.p2.v || 0).toFixed(6)}-${Math.max(edge.p1.u || 0, edge.p2.u || 0).toFixed(6)},${Math.max(edge.p1.v || 0, edge.p2.v || 0).toFixed(6)}`;
 
           edgeCount.set(edgeKey, (edgeCount.get(edgeKey) || 0) + 1);
           edgePoints.set(edgeKey, edge);
@@ -565,11 +598,9 @@ const UVEditorSection: React.FC = () => {
       }
     }
 
-    // 绘制边界边（使用次数为1的边）
-    ctx.strokeStyle = '#52c41a';
-    ctx.lineWidth = 3;
-    ctx.shadowColor = '#52c41a';
-    ctx.shadowBlur = 5;
+    // 绘制边界边（使用次数为1的边）- 使用更明显的样式突出UV边界
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.9)'; // 白色边界，更清晰
+    ctx.lineWidth = 2;
 
     let boundaryEdges = 0;
     edgeCount.forEach((count, edgeKey) => {
@@ -591,9 +622,83 @@ const UVEditorSection: React.FC = () => {
       }
     });
 
-    ctx.shadowBlur = 0;
+    console.log(`绘制了 ${boundaryEdges} 条UV边界边`);
+  };
 
-    console.log(`绘制了 ${boundaryEdges} 条边界边`);
+  // 为外表面绘制UV边界
+  const drawUVBoundaryForOuterSurface = (
+    ctx: CanvasRenderingContext2D,
+    uvCoordinates: {u: number, v: number}[],
+    indices: number[],
+    positions: number[] | null,
+    offsetX: number,
+    offsetY: number,
+    size: number
+  ) => {
+    if (!positions) {
+      // 如果没有位置数据，使用默认边界绘制
+      drawUVBoundary(ctx, uvCoordinates, indices, offsetX, offsetY, size, 200);
+      return;
+    }
+
+    // 找到外表面的边界边缘
+    const edgeCount = new Map<string, number>();
+    const edgePoints = new Map<string, {p1: {u: number, v: number}, p2: {u: number, v: number}}>();
+
+    // 统计外表面三角形的边
+    const triangleCount = Math.floor(indices.length / 3);
+    
+    for (let i = 0; i < triangleCount; i++) {
+      const i0 = indices[i * 3];
+      const i1 = indices[i * 3 + 1];
+      const i2 = indices[i * 3 + 2];
+
+      if (i0 < uvCoordinates.length && i1 < uvCoordinates.length && i2 < uvCoordinates.length) {
+        // 显示完整UV边界 - 统计所有三角形的边
+        const shouldIncludeTriangle = true;
+
+        // 统计所有三角形的边以绘制完整边界
+        if (shouldIncludeTriangle) {
+          const edges = [
+            { p1: uvCoordinates[i0], p2: uvCoordinates[i1] },
+            { p1: uvCoordinates[i1], p2: uvCoordinates[i2] },
+            { p1: uvCoordinates[i2], p2: uvCoordinates[i0] }
+          ];
+
+          edges.forEach(edge => {
+            const edgeKey = `${Math.min(edge.p1.u || 0, edge.p2.u || 0).toFixed(6)},${Math.min(edge.p1.v || 0, edge.p2.v || 0).toFixed(6)}-${Math.max(edge.p1.u || 0, edge.p2.u || 0).toFixed(6)},${Math.max(edge.p1.v || 0, edge.p2.v || 0).toFixed(6)}`;
+            edgeCount.set(edgeKey, (edgeCount.get(edgeKey) || 0) + 1);
+            edgePoints.set(edgeKey, edge);
+          });
+        }
+      }
+    }
+
+    // 绘制外表面边界边（使用次数为1的边）
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.9)';
+    ctx.lineWidth = 2;
+
+    let boundaryEdges = 0;
+    edgeCount.forEach((count, edgeKey) => {
+      if (count === 1) {
+        const edge = edgePoints.get(edgeKey);
+        if (edge) {
+          const x1 = offsetX + edge.p1.u * size;
+          const y1 = offsetY + (1 - edge.p1.v) * size;
+          const x2 = offsetX + edge.p2.u * size;
+          const y2 = offsetY + (1 - edge.p2.v) * size;
+
+          ctx.beginPath();
+          ctx.moveTo(x1, y1);
+          ctx.lineTo(x2, y2);
+          ctx.stroke();
+
+          boundaryEdges++;
+        }
+      }
+    });
+
+    console.log(`绘制了 ${boundaryEdges} 条外表面边界边`);
   };
 
   // 绘制贴图覆盖层
@@ -607,92 +712,108 @@ const UVEditorSection: React.FC = () => {
     // 设置透明度
     ctx.globalAlpha = 0.8;
 
-    // 应用旋转
-    if (textureTransform.rotation !== 0) {
-      // 使用蒙版中心作为旋转中心
-      const centerX = rect.maskCenterX || rect.x + rect.width / 2;
-      const centerY = rect.maskCenterY || rect.y + rect.height / 2;
-      ctx.translate(centerX, centerY);
-      ctx.rotate((textureTransform.rotation * Math.PI) / 180);
-      ctx.translate(-centerX, -centerY);
-    }
+    // 计算贴图中心点
+    const textureCenterX = rect.x + rect.width / 2;
+    const textureCenterY = rect.y + rect.height / 2;
 
-    // 绘制真实贴图
-    ctx.drawImage(
-      textureImageRef,
-      rect.x,
-      rect.y,
-      rect.width,
-      rect.height
-    );
+    // 应用旋转 - 只改变贴图方向，位置保持不变
+    if (textureTransform.rotation !== 0) {
+      ctx.translate(textureCenterX, textureCenterY);
+      ctx.rotate((textureTransform.rotation * Math.PI) / 180);
+      // 绘制时基于旋转后的坐标系，从中心点向外绘制
+      ctx.drawImage(
+        textureImageRef,
+        -rect.width / 2,  // 从中心点向左偏移半个宽度
+        -rect.height / 2, // 从中心点向上偏移半个高度
+        rect.width,
+        rect.height
+      );
+    } else {
+      // 没有旋转时正常绘制
+      ctx.drawImage(
+        textureImageRef,
+        rect.x,
+        rect.y,
+        rect.width,
+        rect.height
+      );
+    }
 
     ctx.restore();
 
-    // 绘制控制边框和控制点
+    // 绘制控制边框和控制点 - 使用原始矩形位置，不受旋转影响
     if (textureMode !== 'none' || isTextureHovered) {
-      drawTextureControls(ctx, rect);
+      // 重新计算原始矩形位置（无旋转变换）
+      const originalRect = getTextureRect(offsetX, offsetY, size);
+      drawTextureControls(ctx, originalRect);
     }
 
-    // 绘制贴图信息标签
-    drawTextureLabel(ctx, rect);
+    // 绘制贴图信息标签 - 已禁用
+    // drawTextureLabel(ctx, rect);
   };
 
-  // 绘制贴图控制点
+  // 绘制贴图控制点 - 确保控制点位置不受旋转影响
   const drawTextureControls = (ctx: CanvasRenderingContext2D, rect: {x: number, y: number, width: number, height: number}) => {
     ctx.save();
+    
+    // 重置变换矩阵，确保控制点绘制不受任何旋转影响
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
 
-    // 绘制边框
-    ctx.strokeStyle = textureMode === 'move' ? '#ff4d4f' : '#52c41a';
+    // 绘制边框 - 始终显示为可选中状态
+    ctx.strokeStyle = isTextureHovered ? '#ff4d4f' : '#52c41a';
     ctx.lineWidth = 2;
     ctx.setLineDash([5, 5]);
     ctx.strokeRect(rect.x, rect.y, rect.width, rect.height);
     ctx.setLineDash([]);
 
-    // 绘制控制点
-    const handleSize = 12;
+    // 绘制四个角的选择控制点（用于视觉反馈，不再用于缩放）
+    const handleSize = 8;
     const handles = [
-      { x: rect.x + rect.width, y: rect.y + rect.height }, // 右下角 - 缩放
       { x: rect.x, y: rect.y }, // 左上角
       { x: rect.x + rect.width, y: rect.y }, // 右上角
       { x: rect.x, y: rect.y + rect.height }, // 左下角
+      { x: rect.x + rect.width, y: rect.y + rect.height }, // 右下角
     ];
 
     ctx.fillStyle = '#52c41a';
     ctx.strokeStyle = '#ffffff';
     ctx.lineWidth = 2;
 
-    handles.forEach((handle, index) => {
+    handles.forEach((handle) => {
       ctx.beginPath();
-      if (index === 0) {
-        // 右下角特殊样式 - 缩放控制点
-        ctx.fillStyle = '#faad14';
-        ctx.fillRect(handle.x - handleSize/2, handle.y - handleSize/2, handleSize, handleSize);
-        ctx.strokeRect(handle.x - handleSize/2, handle.y - handleSize/2, handleSize, handleSize);
-      } else {
-        ctx.fillStyle = '#52c41a';
-        ctx.arc(handle.x, handle.y, handleSize/2, 0, 2 * Math.PI);
-        ctx.fill();
-        ctx.stroke();
-      }
+      ctx.arc(handle.x, handle.y, handleSize/2, 0, 2 * Math.PI);
+      ctx.fill();
+      ctx.stroke();
     });
 
-    // 中心旋转控制点
-    const centerX = rect.x + rect.width / 2;
-    const centerY = rect.y + rect.height / 2;
+    // 旋转箭头控制点 - 在贴图右上角外侧
+    const arrowX = rect.x + rect.width + 20;
+    const arrowY = rect.y - 10;
+    
+    // 绘制旋转箭头
     ctx.fillStyle = textureMode === 'rotate' ? '#ff4d4f' : '#1890ff';
     ctx.strokeStyle = '#ffffff';
     ctx.lineWidth = 2;
+    
+    // 圆形底座
     ctx.beginPath();
-    ctx.arc(centerX, centerY, 8, 0, 2 * Math.PI);
+    ctx.arc(arrowX, arrowY, 12, 0, 2 * Math.PI);
     ctx.fill();
     ctx.stroke();
-
-    // 旋转指示器
+    
+    // 旋转箭头图标
     ctx.strokeStyle = '#ffffff';
     ctx.lineWidth = 2;
     ctx.beginPath();
-    ctx.moveTo(centerX, centerY);
-    ctx.lineTo(centerX + 12, centerY - 8);
+    // 绘制圆弧箭头
+    ctx.arc(arrowX, arrowY, 6, -Math.PI/2, Math.PI, false);
+    ctx.stroke();
+    // 箭头头部
+    ctx.beginPath();
+    ctx.moveTo(arrowX - 6, arrowY);
+    ctx.lineTo(arrowX - 3, arrowY - 3);
+    ctx.moveTo(arrowX - 6, arrowY);
+    ctx.lineTo(arrowX - 3, arrowY + 3);
     ctx.stroke();
 
     ctx.restore();
@@ -710,11 +831,11 @@ const UVEditorSection: React.FC = () => {
     ctx.fillRect(rect.x, rect.y - labelHeight, rect.width, labelHeight);
 
     // 文字
-    ctx.fillStyle = '#ffffff';
+    ctx.fillStyle = '#52c41a';  // 改为绿色，与其他坐标信息颜色一致
     ctx.font = '12px sans-serif';
     ctx.textAlign = 'center';
     ctx.fillText(
-      `${activeTexture.originalName} (${(textureTransform.scale * 100).toFixed(0)}%)`,
+      `${activeTexture.originalName} (${((textureTransform.scale || 1) * 100).toFixed(0)}%)`,
       rect.x + rect.width / 2,
       rect.y - 6
     );
@@ -724,13 +845,13 @@ const UVEditorSection: React.FC = () => {
 
   // 绘制帮助文本
   const drawHelpText = (ctx: CanvasRenderingContext2D, width: number, height: number) => {
-    ctx.fillStyle = '#666666';
+    ctx.fillStyle = '#888888';
     ctx.font = '16px sans-serif';
     ctx.textAlign = 'center';
 
     if (!selectedMesh) {
       ctx.fillText('🎯 请先选择一个网格节点', width / 2, height / 2 - 30);
-      ctx.fillText('📐 然后查看UV展开图', width / 2, height / 2);
+      ctx.fillText('📐 查看物体外表面UV展开图', width / 2, height / 2);
       ctx.fillText('💡 左侧节点树中选择带有mesh的节点', width / 2, height / 2 + 30);
     } else if (!currentPrimitive?.uvCoordinates) {
       ctx.fillText('❌ 当前网格没有UV坐标数据', width / 2, height / 2 - 15);
@@ -1121,83 +1242,22 @@ const UVEditorSection: React.FC = () => {
         });
         // 使用RAF节流重绘
         requestRedraw();
-      } else if (textureMode === 'resize') {
-        // 缩放贴图 - 带边界检测
-        const scaleChange = deltaX * 0.01;
-        setTextureTransform(prev => {
-          const newScale = Math.max(0.1, Math.min(3, prev.scale + scaleChange));
-
-          // 如果有蒙版，检测缩放后是否还在边界内
-          if (regions.length > 0) {
-            const maskRegion = regions[0];
-            if (maskRegion.uvMapping) {
-              // 获取蒙版边界
-              const maskUV = maskRegion.uvMapping;
-              const maskLeft = Math.min(maskUV.u1, maskUV.u2);
-              const maskRight = Math.max(maskUV.u1, maskUV.u2);
-              const maskTop = Math.min(maskUV.v1, maskUV.v2);
-              const maskBottom = Math.max(maskUV.v1, maskUV.v2);
-              const maskWidth = maskRight - maskLeft;
-              const maskHeight = maskBottom - maskTop;
-
-              // 计算贴图在蒙版中的实际尺寸（相对于蒙版大小）
-              const textureSizeInMask = Math.min(maskWidth, maskHeight) * newScale;
-
-              // 检查缩放后的贴图是否会超出蒙版边界
-              // 由于贴图位置是基于蒙版中心的相对坐标，我们需要计算实际边界
-              const maxAllowedScale = Math.min(
-                maskWidth / (Math.min(maskWidth, maskHeight) * 2), // 宽度限制
-                maskHeight / (Math.min(maskWidth, maskHeight) * 2)  // 高度限制
-              );
-
-              if (newScale > maxAllowedScale) {
-                console.log('🔒 贴图缩放超出蒙版边界，限制缩放:', {
-                  newScale,
-                  maxAllowedScale: maxAllowedScale * 0.95 // 预留5%边距
-                });
-                return { ...prev, scale: Math.max(prev.scale, maxAllowedScale * 0.95) };
-              }
-
-              console.log('✅ 贴图缩放在蒙版边界内');
-            }
-          }
-
-          return {
-            ...prev,
-            scale: newScale
-          };
-        });
-        requestRedraw();
       } else if (textureMode === 'rotate') {
-        // 旋转贴图 - 使用蒙版中心作为旋转中心
-        let centerX, centerY;
+        // 旋转贴图 - 只改变方向，绝对不改变位置
+        const textureRect = getTextureRect(offsetX, offsetY, scaledSize);
+        
+        // 使用贴图自身的中心作为旋转中心
+        const textureCenterX = textureRect.x + textureRect.width / 2;
+        const textureCenterY = textureRect.y + textureRect.height / 2;
 
-        if (regions.length > 0) {
-          // 有蒙版时，使用蒙版中心作为旋转中心
-          const maskRegion = regions[0];
-          if (maskRegion.uvMapping) {
-            const maskUV = maskRegion.uvMapping;
-            const maskCenterU = (maskUV.u1 + maskUV.u2) / 2;
-            const maskCenterV = (maskUV.v1 + maskUV.v2) / 2;
-            const centerScreen = uvToScreenCoordinates(maskCenterU, maskCenterV);
-            centerX = centerScreen.x;
-            centerY = centerScreen.y;
-          }
-        }
-
-        // 如果没有蒙版，使用贴图中心
-        if (!centerX || !centerY) {
-          centerX = rect.x + rect.width / 2;
-          centerY = rect.y + rect.height / 2;
-        }
-
-        const angle1 = Math.atan2(dragStartRef.current.y - centerY, dragStartRef.current.x - centerX);
-        const angle2 = Math.atan2(y - centerY, x - centerX);
+        const angle1 = Math.atan2(dragStartRef.current.y - textureCenterY, dragStartRef.current.x - textureCenterX);
+        const angle2 = Math.atan2(y - textureCenterY, x - textureCenterX);
         let rotationDiff = (angle2 - angle1) * 180 / Math.PI;
 
+        // 只更新旋转角度，保持位置和缩放不变
         setTextureTransform(prev => ({
-          ...prev,
-          rotation: (prev.rotation + rotationDiff) % 360
+          ...prev, // 保留所有现有属性
+          rotation: (prev.rotation + rotationDiff) % 360 // 只更新旋转角度
         }));
         requestRedraw();
       } else {
@@ -1226,6 +1286,79 @@ const UVEditorSection: React.FC = () => {
     setDragStart(null);
     dragStartRef.current = null;
     setTextureMode('none');
+  };
+
+  // 滚轮缩放贴图
+  const handleWheel = (e: React.WheelEvent<HTMLCanvasElement>) => {
+    if (!activeTexture || !textureImageRef) return;
+    
+    e.preventDefault();
+    
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+
+    const { x, y } = getMouseCoordinates(e as any);
+    
+    // 计算UV区域
+    const rect = canvas.getBoundingClientRect();
+    const displayWidth = rect.width;
+    const displayHeight = rect.height;
+    const uvSize = Math.min(displayWidth, displayHeight) - 80;
+    const offsetX = (displayWidth - uvSize) / 2 + panOffset.x;
+    const offsetY = (displayHeight - uvSize) / 2 + panOffset.y;
+    const scale = zoom / 100;
+    const scaledSize = uvSize * scale;
+
+    // 检查鼠标是否在贴图区域上
+    if (!isMouseInTextureArea(x, y, offsetX, offsetY, scaledSize)) return;
+
+    // 缩放逻辑
+    const scaleChange = e.deltaY > 0 ? -0.05 : 0.05; // 滚轮向下缩小，向上放大
+    
+    setTextureTransform(prev => {
+      const newScale = Math.max(0.1, Math.min(3, prev.scale + scaleChange));
+
+      // 如果有蒙版，检测缩放后是否还在边界内
+      if (regions.length > 0) {
+        const maskRegion = regions[0];
+        if (maskRegion.uvMapping) {
+          // 获取蒙版边界
+          const maskUV = maskRegion.uvMapping;
+          const maskLeft = Math.min(maskUV.u1, maskUV.u2);
+          const maskRight = Math.max(maskUV.u1, maskUV.u2);
+          const maskTop = Math.min(maskUV.v1, maskUV.v2);
+          const maskBottom = Math.max(maskUV.v1, maskUV.v2);
+          const maskWidth = maskRight - maskLeft;
+          const maskHeight = maskBottom - maskTop;
+
+          // 检查缩放后的贴图是否会超出蒙版边界
+          const maxAllowedScale = Math.min(
+            maskWidth / (Math.min(maskWidth, maskHeight) * 2), // 宽度限制
+            maskHeight / (Math.min(maskWidth, maskHeight) * 2)  // 高度限制
+          );
+
+          if (newScale > maxAllowedScale) {
+            console.log('🔒 贴图缩放超出蒙版边界，限制缩放');
+            return { ...prev, scale: Math.max(prev.scale, maxAllowedScale * 0.95) };
+          }
+        }
+      }
+
+      console.log('🎯 滚轮缩放贴图:', { 
+        delta: e.deltaY, 
+        scaleChange, 
+        oldScale: prev.scale.toFixed(2),
+        newScale: newScale.toFixed(2)
+      });
+
+      return {
+        ...prev,
+        scale: newScale
+      };
+    });
+    
+    // 立即重绘
+    requestRedraw();
   };
 
   // 完成蒙版绘制
@@ -1424,12 +1557,13 @@ const UVEditorSection: React.FC = () => {
     // 在新的相对坐标系统中：
     // - 中心位置是 (0, 0)
     // - 所以直接设置为中心即可
-    setTextureTransform({
+    setTextureTransform(prev => ({
+      ...prev,           // 保留现有属性
       maskRelativeX: 0,  // 蒙版中心
       maskRelativeY: 0,  // 蒙版中心
       scale: targetScale,
       rotation: 0
-    });
+    }));
 
     console.log('自动定位贴图（相对坐标系统）:', {
       maskCenter: {
@@ -1441,7 +1575,7 @@ const UVEditorSection: React.FC = () => {
       relativePosition: { x: 0, y: 0 }
     });
 
-    message.success(`艹！贴图已自动定位到蒙版中心，缩放比例: ${(targetScale * 100).toFixed(0)}%`);
+    message.success(`艹！贴图已自动定位到蒙版中心，缩放比例: ${((targetScale || 1) * 100).toFixed(0)}%`);
   };
 
   // 初始化高DPI画布
@@ -1578,7 +1712,7 @@ const UVEditorSection: React.FC = () => {
           </div>
 
           {isPreviewMode && (
-            <div style={{ fontSize: '11px', color: '#888888', padding: '4px 8px', background: '#2a2a2a', borderRadius: '4px' }}>
+            <div style={{ fontSize: '11px', color: '#888888', padding: '4px 8px', background: '#000000', borderRadius: '4px' }}>
               💡 预览模式下：鼠标拖拽移动，使用下方进度条缩放
             </div>
           )}
@@ -1642,9 +1776,9 @@ const UVEditorSection: React.FC = () => {
               onClick={applyTexture}
               disabled={!activeTexture || !selectedMesh}
               title={`${realtimePreview ? '确认' : '应用'}贴图到3D模型
-缩放: ${(textureTransform.scale * 100).toFixed(0)}%
-旋转: ${textureTransform.rotation.toFixed(0)}°
-${regions.length > 0 ? `相对位置: (${textureTransform.maskRelativeX.toFixed(2)}, ${textureTransform.maskRelativeY.toFixed(2)})` : `位置: (${textureTransform.x.toFixed(0)}, ${textureTransform.y.toFixed(0)})`}`}
+缩放: ${((textureTransform.scale || 1) * 100).toFixed(0)}%
+旋转: ${(textureTransform.rotation || 0).toFixed(0)}°
+${regions.length > 0 ? `相对位置: (${(textureTransform.maskRelativeX || 0).toFixed(2)}, ${(textureTransform.maskRelativeY || 0).toFixed(2)})` : `位置: (${(textureTransform.x || 0).toFixed(0)}, ${(textureTransform.y || 0).toFixed(0)})`}`}
             >
               {realtimePreview ? '确认应用' : '应用贴图'}
               {regions.length > 0 || maskPath.length >= 3 ? ' 到蒙版区域' : ''}
@@ -1677,14 +1811,6 @@ ${regions.length > 0 ? `相对位置: (${textureTransform.maskRelativeX.toFixed(
             >
               清除蒙版
             </Button>
-
-            <Button
-              type={showWireframe ? 'primary' : 'default'}
-              size="small"
-              icon={<EyeOutlined />}
-              onClick={() => setShowWireframe(!showWireframe)}
-              title="显示线框"
-            />
           </Space>
         )}
 
@@ -1710,7 +1836,7 @@ ${regions.length > 0 ? `相对位置: (${textureTransform.maskRelativeX.toFixed(
               size="small"
               icon={<RotateLeftOutlined />}
               onClick={() => setTextureMode(textureMode === 'rotate' ? 'none' : 'rotate')}
-              title="拖拽旋转贴图"
+              title="绕贴图中心旋转（点击蓝色中心点拖拽）"
             />
             <Button
               size="small"
@@ -1829,11 +1955,14 @@ ${regions.length > 0 ? `相对位置: (${textureTransform.maskRelativeX.toFixed(
             onChange={setSelectedPrimitive}
             style={{ width: 150 }}
           >
-            {selectedMesh.primitives.map((primitive, index) => (
+            <Option value={-1}>
+              🌐 所有图元 ({selectedMesh.primitives?.length || 0}个)
+            </Option>
+            {selectedMesh.primitives?.map((primitive, index) => (
               <Option key={index} value={index}>
-                图元 {index + 1} ({primitive.vertexCount} 顶点)
+                图元 {index + 1} ({primitive.uvCoordinates?.length || 0} UV点)
               </Option>
-            ))}
+            )) || []}
           </Select>
         </div>
       )}
@@ -1884,7 +2013,7 @@ ${regions.length > 0 ? `相对位置: (${textureTransform.maskRelativeX.toFixed(
 
       {/* 当前编辑信息 */}
       {selectedNode && (
-        <div style={{ marginBottom: '12px', padding: '8px', background: '#333333', borderRadius: '4px' }}>
+        <div style={{ marginBottom: '12px', padding: '8px', background: '#000000', borderRadius: '4px' }}>
           <div style={{ color: '#1890ff', fontSize: '12px' }}>
             📝 当前节点: {selectedNode.name}
           </div>
@@ -1923,7 +2052,147 @@ ${regions.length > 0 ? `相对位置: (${textureTransform.maskRelativeX.toFixed(
         onMouseMove={handleMouseMove}
         onMouseUp={handleMouseUp}
         onMouseLeave={handleMouseUp}
+        onWheel={handleWheel}
       />
+
+      {/* 贴图控制面板 */}
+      {activeTexture && (
+        <div style={{
+          marginTop: '12px',
+          padding: '12px',
+          background: '#000000',
+          borderRadius: '4px',
+          border: '1px solid #444444'
+        }}>
+          <Text style={{ color: '#ffffff', fontSize: '13px', fontWeight: 'bold', marginBottom: '8px' }}>
+            🎨 贴图控制
+          </Text>
+          
+          {/* 缩放控制 */}
+          <div style={{ marginBottom: '12px' }}>
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '4px' }}>
+              <Text style={{ color: '#cccccc', fontSize: '11px' }}>缩放</Text>
+              <Text style={{ color: '#52c41a', fontSize: '11px', fontWeight: 'bold' }}>
+                {((textureTransform.scale || 1) * 100).toFixed(0)}%
+              </Text>
+            </div>
+            <input
+              type="range"
+              min="10"
+              max="300"
+              value={(textureTransform.scale || 1) * 100}
+              onChange={(e) => {
+                const newScale = parseFloat(e.target.value) / 100;
+                
+                // 检查蒙版边界限制
+                if (regions.length > 0) {
+                  const maskRegion = regions[0];
+                  if (maskRegion.uvMapping) {
+                    const maskUV = maskRegion.uvMapping;
+                    const maskWidth = Math.abs(maskUV.u2 - maskUV.u1);
+                    const maskHeight = Math.abs(maskUV.v2 - maskUV.v1);
+                    const maxAllowedScale = Math.min(
+                      maskWidth / (Math.min(maskWidth, maskHeight) * 2),
+                      maskHeight / (Math.min(maskWidth, maskHeight) * 2)
+                    ) * 0.95; // 预留5%边距
+
+                    if (newScale > maxAllowedScale) {
+                      console.log('🔒 贴图缩放受蒙版边界限制');
+                      return;
+                    }
+                  }
+                }
+                
+                setTextureTransform(prev => ({
+                  ...prev,
+                  scale: newScale
+                }));
+                requestRedraw();
+              }}
+              style={{
+                width: '100%',
+                height: '6px',
+                borderRadius: '3px',
+                background: '#444444',
+                outline: 'none',
+                WebkitAppearance: 'none',
+                cursor: 'pointer'
+              }}
+            />
+            <style>
+              {`
+                input[type="range"]::-webkit-slider-thumb {
+                  appearance: none;
+                  width: 16px;
+                  height: 16px;
+                  border-radius: 50%;
+                  background: #52c41a;
+                  cursor: pointer;
+                  border: 2px solid #ffffff;
+                  box-shadow: 0 2px 4px rgba(0,0,0,0.3);
+                }
+                input[type="range"]::-moz-range-thumb {
+                  width: 16px;
+                  height: 16px;
+                  border-radius: 50%;
+                  background: #52c41a;
+                  cursor: pointer;
+                  border: 2px solid #ffffff;
+                  box-shadow: 0 2px 4px rgba(0,0,0,0.3);
+                }
+              `}
+            </style>
+          </div>
+
+          {/* 旋转控制 */}
+          <div style={{ marginBottom: '12px' }}>
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '4px' }}>
+              <Text style={{ color: '#cccccc', fontSize: '11px' }}>旋转</Text>
+              <Text style={{ color: '#1890ff', fontSize: '11px', fontWeight: 'bold' }}>
+                {(textureTransform.rotation || 0).toFixed(0)}°
+              </Text>
+            </div>
+            <input
+              type="range"
+              min="0"
+              max="360"
+              value={textureTransform.rotation || 0}
+              onChange={(e) => {
+                const newRotation = parseFloat(e.target.value);
+                setTextureTransform(prev => ({
+                  ...prev,
+                  rotation: newRotation
+                }));
+                requestRedraw();
+              }}
+              style={{
+                width: '100%',
+                height: '6px',
+                borderRadius: '3px',
+                background: '#444444',
+                outline: 'none',
+                WebkitAppearance: 'none',
+                cursor: 'pointer'
+              }}
+            />
+          </div>
+
+          {/* 贴图信息 */}
+          <div style={{
+            padding: '8px',
+            background: '#1a1a1a',
+            borderRadius: '3px',
+            border: '1px solid #333333'
+          }}>
+            <Text style={{ color: '#888888', fontSize: '10px', display: 'block', marginBottom: '2px' }}>
+              📁 {activeTexture.originalName}
+            </Text>
+            <Text style={{ color: '#666666', fontSize: '10px' }}>
+              尺寸: {activeTexture.width}×{activeTexture.height}px
+            </Text>
+          </div>
+        </div>
+      )}
 
       {/* 应用贴图列表 */}
       {appliedTextures.length > 0 && (
@@ -1953,13 +2222,14 @@ ${regions.length > 0 ? `相对位置: (${textureTransform.maskRelativeX.toFixed(
       <div style={{ marginTop: '12px', fontSize: '11px', color: '#666666' }}>
         💡 操作指南：
         <div style={{ marginTop: '4px', lineHeight: '1.4' }}>
-          • 📐 彩色区域 = 3D模型UV展开图<br/>
-          • ☁️ 点击"上传贴图"按钮上传图片<br/>
-          • 🖱️ 点击图标按钮进入对应编辑模式<br/>
-          • 🔄 旋转模式：拖拽蓝色中心点<br/>
+          • 🎨 蓝色区域 = 物体外表面UV展开图<br/>
+          • 🎭 蒙版模式：在UV表面绘制贴图区域<br/>
+          • 🖼️ 贴图模式：调整贴图位置和效果<br/>
+          • ☁️ 上传贴图文件到选定区域<br/>
+          • 🔄 旋转模式：绕贴图中心旋转<br/>
           • 📏 缩放模式：拖拽黄色角点<br/>
           • ✋ 移动模式：直接拖拽贴图<br/>
-          • 👁️ 开启"实时预览"可即时查看3D效果
+          • 🔍 实时预览：即时查看3D效果
         </div>
       </div>
     </Card>

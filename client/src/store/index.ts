@@ -3,6 +3,7 @@ import modelSlice from './slices/modelSlice';
 import maskSlice from './slices/maskSlice';
 import textureSlice from './slices/textureSlice';
 import uiSlice from './slices/uiSlice';
+import sixViewSlice from './slices/sixViewSlice';
 
 /**
  * Redux Store配置
@@ -13,7 +14,8 @@ export const store = configureStore({
     model: modelSlice,
     mask: maskSlice,
     texture: textureSlice,
-    ui: uiSlice
+    ui: uiSlice,
+    sixView: sixViewSlice
   },
   middleware: (getDefaultMiddleware) =>
     getDefaultMiddleware({
@@ -22,12 +24,14 @@ export const store = configureStore({
         ignoredActions: [
           'model/setModelData',
           'model/updateMesh',
-          'texture/setTextureData'
+          'texture/setTextureData',
+          'sixView/setSixViewCaptures'
         ],
         ignoredPaths: [
           'model.meshes',
           'model.materials',
-          'texture.textureObjects'
+          'texture.textureObjects',
+          'sixView.captures'
         ]
       }
     }),
